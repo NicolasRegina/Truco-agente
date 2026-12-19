@@ -1,5 +1,10 @@
-import { db } from './db';
+import type { DatabaseSync } from 'node:sqlite';
+import { getDb, withImmediateTransaction } from './db';
 import { getDailyMissionsForDate, MISSIONS_POOL, MissionDefinition } from './missionsPool';
+import {
+  generateProfileSyncCode,
+  generateEphemeralSyncCode as createEphemeralSyncCode
+} from './cryptoTokens';
 
 export interface StoreItem {
   id: string;
@@ -196,81 +201,74 @@ export function getTodayDateString(): string {
   return `${y}-${m}-${day}`;
 }
 
-function generateSyncCode(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = 'TRUCO-';
-  for (let i = 0; i < 4; i++) {
-    code += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return code;
-}
-
 export class ProfileService {
   public static ensurePlayer(deviceToken: string, playerName?: string): any {
-    const today = getTodayDateString();
-    let player = db.prepare('SELECT * FROM players WHERE device_token = ?').get(deviceToken) as any;
+    return withImmediateTransaction((db) => {
+      const today = getTodayDateString();
+      let player = db.prepare('SELECT * FROM players WHERE device_token = ?').get(deviceToken) as any;
 
-    const trimmedInputName = (playerName || '').trim();
-    const effectiveName = (trimmedInputName && trimmedInputName !== 'Gaucho' && trimmedInputName !== 'Leo Messi') ? trimmedInputName : 'Nico';
+      const trimmedInputName = (playerName || '').trim();
+      const effectiveName = (trimmedInputName && trimmedInputName !== 'Gaucho' && trimmedInputName !== 'Leo Messi') ? trimmedInputName : 'Nico';
 
-    if (!player) {
-      const defaultUnlocked = JSON.stringify(['mate_calabaza', 'title_novato', 'border_default', 'card_clasico']);
-      let syncCode = generateSyncCode();
-      // Ensure sync code uniqueness
-      while (db.prepare('SELECT 1 FROM players WHERE sync_code = ?').get(syncCode)) {
-        syncCode = generateSyncCode();
+      if (!player) {
+        const defaultUnlocked = JSON.stringify(['mate_calabaza', 'title_novato', 'border_default', 'card_clasico']);
+        let syncCode = generateProfileSyncCode();
+        // Ensure sync code uniqueness
+        while (db.prepare('SELECT 1 FROM players WHERE sync_code = ?').get(syncCode)) {
+          syncCode = generateProfileSyncCode();
+        }
+
+        const now = Date.now();
+        db.prepare(`
+          INSERT INTO players (
+            device_token, player_name, coins, coins_earned_today, last_earn_date,
+            equipped_title, equipped_border, equipped_mate, equipped_card_back,
+            unlocked_items, sync_code, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          deviceToken,
+          effectiveName,
+          5, // 5 welcome bonus coins to get started
+          0,
+          today,
+          'Novato de Pulpería',
+          'default',
+          'calabaza',
+          'clasico',
+          defaultUnlocked,
+          syncCode,
+          now,
+          now
+        );
+
+        player = db.prepare('SELECT * FROM players WHERE device_token = ?').get(deviceToken) as any;
+      } else {
+        // Self-heal: if the existing player record has 'Gaucho' or 'Leo Messi' or empty name, and an actual custom name is provided, update it!
+        if (trimmedInputName && trimmedInputName !== 'Gaucho' && (!player.player_name || player.player_name === 'Gaucho' || player.player_name === 'Leo Messi')) {
+          db.prepare('UPDATE players SET player_name = ?, updated_at = ? WHERE device_token = ?').run(trimmedInputName, Date.now(), deviceToken);
+          player.player_name = trimmedInputName;
+        }
       }
 
-      const now = Date.now();
-      db.prepare(`
-        INSERT INTO players (
-          device_token, player_name, coins, coins_earned_today, last_earn_date,
-          equipped_title, equipped_border, equipped_mate, equipped_card_back,
-          unlocked_items, sync_code, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        deviceToken,
-        effectiveName,
-        5, // 5 welcome bonus coins to get started
-        0,
-        today,
-        'Novato de Pulpería',
-        'default',
-        'calabaza',
-        'clasico',
-        defaultUnlocked,
-        syncCode,
-        now,
-        now
-      );
-
-      player = db.prepare('SELECT * FROM players WHERE device_token = ?').get(deviceToken) as any;
-    } else {
-      // Self-heal: if the existing player record has 'Gaucho' or 'Leo Messi' or empty name, and an actual custom name is provided, update it!
-      if (trimmedInputName && trimmedInputName !== 'Gaucho' && (!player.player_name || player.player_name === 'Gaucho' || player.player_name === 'Leo Messi')) {
-        db.prepare('UPDATE players SET player_name = ?, updated_at = ? WHERE device_token = ?').run(trimmedInputName, Date.now(), deviceToken);
-        player.player_name = trimmedInputName;
+      if (player.last_earn_date !== today) {
+        // New day: reset daily coins earned
+        db.prepare(`
+          UPDATE players
+          SET coins_earned_today = 0, last_earn_date = ?, updated_at = ?
+          WHERE device_token = ?
+        `).run(today, Date.now(), deviceToken);
+        player.coins_earned_today = 0;
+        player.last_earn_date = today;
       }
-    }
 
-    if (player.last_earn_date !== today) {
-      // New day: reset daily coins earned
-      db.prepare(`
-        UPDATE players
-        SET coins_earned_today = 0, last_earn_date = ?, updated_at = ?
-        WHERE device_token = ?
-      `).run(today, Date.now(), deviceToken);
-      player.coins_earned_today = 0;
-      player.last_earn_date = today;
-    }
+      // Ensure today's missions exist for this player
+      this.ensureMissions(db, deviceToken, today);
 
-    // Ensure today's missions exist for this player
-    this.ensureMissions(deviceToken, today);
-
-    return player;
+      return player;
+    });
   }
 
-  private static ensureMissions(deviceToken: string, today: string) {
+  private static ensureMissions(db: DatabaseSync, deviceToken: string, today: string) {
     const existing = db.prepare('SELECT * FROM player_missions WHERE device_token = ? AND date = ?').all(deviceToken, today);
 
     if (existing.length === 0) {
@@ -287,6 +285,7 @@ export class ProfileService {
   public static getProfile(deviceToken: string, playerName?: string): PlayerProfileDTO {
     const player = this.ensurePlayer(deviceToken, playerName);
     const today = getTodayDateString();
+    const db = getDb();
 
     const rawMissions = db.prepare(`
       SELECT pm.*
@@ -355,124 +354,126 @@ export class ProfileService {
       missions
     } = payload;
 
-    const today = getTodayDateString();
-    const player = this.ensurePlayer(deviceToken, playerName);
+    return withImmediateTransaction((db) => {
+      const today = getTodayDateString();
+      const player = this.ensurePlayer(deviceToken, playerName);
 
-    // Current DB values
-    const currentCoins = Number(player.coins || 0);
-    let currentUnlocked: string[] = [];
-    try {
-      currentUnlocked = JSON.parse(player.unlocked_items || '[]');
-    } catch {
-      currentUnlocked = ['mate_calabaza', 'title_novato', 'border_default', 'card_clasico'];
-    }
-
-    // Merge coins: preserve whichever is higher, with sanity maximum limit (500) to prevent tampering
-    const MAX_HEAL_COINS = 500;
-    const incomingCoins = typeof coins === 'number' && !isNaN(coins) && coins >= 0 ? Math.floor(coins) : 0;
-    const safeIncomingCoins = Math.min(incomingCoins, MAX_HEAL_COINS);
-    const finalCoins = Math.max(currentCoins, safeIncomingCoins);
-
-    // Merge coins earned today (capped to daily max 20)
-    const currentEarnedToday = Number(player.coins_earned_today || 0);
-    const incomingEarnedToday = typeof coinsEarnedToday === 'number' && !isNaN(coinsEarnedToday) && coinsEarnedToday >= 0 ? Math.floor(coinsEarnedToday) : 0;
-    const finalEarnedToday = Math.min(20, Math.max(currentEarnedToday, incomingEarnedToday));
-
-    // Merge unlocked items: union of both, validated against actual store catalog
-    const validCatalogIds = new Set(Object.keys(STORE_CATALOG));
-    const incomingUnlocked = Array.isArray(unlockedItems)
-      ? unlockedItems.filter(id => typeof id === 'string' && validCatalogIds.has(id))
-      : [];
-    const mergedUnlocked = Array.from(new Set([...currentUnlocked, ...incomingUnlocked]));
-
-    // Player name: prioritize incoming if not generic fallback
-    const trimmedName = (playerName || '').trim();
-    const finalName = (trimmedName && trimmedName !== 'Gaucho' && trimmedName !== 'Leo Messi' && trimmedName !== 'Jugador 1')
-      ? trimmedName
-      : (player.player_name && player.player_name !== 'Leo Messi' ? player.player_name : 'Nico');
-
-    // Equipped items: validate they belong to unlocked items
-    let finalTitle = player.equipped_title;
-    if (equippedTitle) {
-      const matchItem = Object.values(STORE_CATALOG).find(i => i.category === 'title' && i.name === equippedTitle);
-      if (matchItem && mergedUnlocked.includes(matchItem.id)) {
-        finalTitle = equippedTitle;
+      // Current DB values
+      const currentCoins = Number(player.coins || 0);
+      let currentUnlocked: string[] = [];
+      try {
+        currentUnlocked = JSON.parse(player.unlocked_items || '[]');
+      } catch {
+        currentUnlocked = ['mate_calabaza', 'title_novato', 'border_default', 'card_clasico'];
       }
-    }
 
-    let finalBorder = player.equipped_border;
-    if (equippedBorder) {
-      const fullId = `border_${equippedBorder}`;
-      if (mergedUnlocked.includes(fullId) || equippedBorder === 'default') {
-        finalBorder = equippedBorder;
+      // Merge coins: preserve whichever is higher, with sanity maximum limit (500) to prevent tampering
+      const MAX_HEAL_COINS = 500;
+      const incomingCoins = typeof coins === 'number' && !isNaN(coins) && coins >= 0 ? Math.floor(coins) : 0;
+      const safeIncomingCoins = Math.min(incomingCoins, MAX_HEAL_COINS);
+      const finalCoins = Math.max(currentCoins, safeIncomingCoins);
+
+      // Merge coins earned today (capped to daily max 20)
+      const currentEarnedToday = Number(player.coins_earned_today || 0);
+      const incomingEarnedToday = typeof coinsEarnedToday === 'number' && !isNaN(coinsEarnedToday) && coinsEarnedToday >= 0 ? Math.floor(coinsEarnedToday) : 0;
+      const finalEarnedToday = Math.min(20, Math.max(currentEarnedToday, incomingEarnedToday));
+
+      // Merge unlocked items: union of both, validated against actual store catalog
+      const validCatalogIds = new Set(Object.keys(STORE_CATALOG));
+      const incomingUnlocked = Array.isArray(unlockedItems)
+        ? unlockedItems.filter(id => typeof id === 'string' && validCatalogIds.has(id))
+        : [];
+      const mergedUnlocked = Array.from(new Set([...currentUnlocked, ...incomingUnlocked]));
+
+      // Player name: prioritize incoming if not generic fallback
+      const trimmedName = (playerName || '').trim();
+      const finalName = (trimmedName && trimmedName !== 'Gaucho' && trimmedName !== 'Leo Messi' && trimmedName !== 'Jugador 1')
+        ? trimmedName
+        : (player.player_name && player.player_name !== 'Leo Messi' ? player.player_name : 'Nico');
+
+      // Equipped items: validate they belong to unlocked items
+      let finalTitle = player.equipped_title;
+      if (equippedTitle) {
+        const matchItem = Object.values(STORE_CATALOG).find(i => i.category === 'title' && i.name === equippedTitle);
+        if (matchItem && mergedUnlocked.includes(matchItem.id)) {
+          finalTitle = equippedTitle;
+        }
       }
-    }
 
-    let finalMate = player.equipped_mate;
-    if (equippedMate) {
-      const fullId = `mate_${equippedMate}`;
-      if (mergedUnlocked.includes(fullId) || equippedMate === 'calabaza') {
-        finalMate = equippedMate;
+      let finalBorder = player.equipped_border;
+      if (equippedBorder) {
+        const fullId = `border_${equippedBorder}`;
+        if (mergedUnlocked.includes(fullId) || equippedBorder === 'default') {
+          finalBorder = equippedBorder;
+        }
       }
-    }
 
-    let finalCardBack = player.equipped_card_back;
-    if (equippedCardBack) {
-      const fullId = `card_${equippedCardBack}`;
-      if (mergedUnlocked.includes(fullId) || equippedCardBack === 'clasico') {
-        finalCardBack = equippedCardBack;
+      let finalMate = player.equipped_mate;
+      if (equippedMate) {
+        const fullId = `mate_${equippedMate}`;
+        if (mergedUnlocked.includes(fullId) || equippedMate === 'calabaza') {
+          finalMate = equippedMate;
+        }
       }
-    }
 
-    db.prepare(`
-      UPDATE players
-      SET player_name = ?,
-          coins = ?,
-          coins_earned_today = ?,
-          unlocked_items = ?,
-          equipped_title = ?,
-          equipped_border = ?,
-          equipped_mate = ?,
-          equipped_card_back = ?,
-          updated_at = ?
-      WHERE device_token = ?
-    `).run(
-      finalName,
-      finalCoins,
-      finalEarnedToday,
-      JSON.stringify(mergedUnlocked),
-      finalTitle,
-      finalBorder,
-      finalMate,
-      finalCardBack,
-      Date.now(),
-      deviceToken
-    );
-
-    // Merge missions progress/claimed if provided for today
-    if (Array.isArray(missions)) {
-      for (const m of missions) {
-        if (!m || !m.id) continue;
-        const target = typeof m.target === 'number' ? m.target : 1;
-        const progress = typeof m.progress === 'number' ? m.progress : 0;
-        const completed = m.completed ? 1 : 0;
-        const claimed = m.claimed ? 1 : 0;
-
-        db.prepare(`
-          INSERT INTO player_missions (device_token, date, mission_id, progress, target, completed, claimed)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(device_token, date, mission_id) DO UPDATE SET
-            progress = MAX(player_missions.progress, excluded.progress),
-            completed = MAX(player_missions.completed, excluded.completed),
-            claimed = MAX(player_missions.claimed, excluded.claimed)
-        `).run(deviceToken, today, m.id, progress, target, completed, claimed);
+      let finalCardBack = player.equipped_card_back;
+      if (equippedCardBack) {
+        const fullId = `card_${equippedCardBack}`;
+        if (mergedUnlocked.includes(fullId) || equippedCardBack === 'clasico') {
+          finalCardBack = equippedCardBack;
+        }
       }
-    }
 
-    return {
-      success: true,
-      profile: this.getProfile(deviceToken)
-    };
+      db.prepare(`
+        UPDATE players
+        SET player_name = ?,
+            coins = ?,
+            coins_earned_today = ?,
+            unlocked_items = ?,
+            equipped_title = ?,
+            equipped_border = ?,
+            equipped_mate = ?,
+            equipped_card_back = ?,
+            updated_at = ?
+        WHERE device_token = ?
+      `).run(
+        finalName,
+        finalCoins,
+        finalEarnedToday,
+        JSON.stringify(mergedUnlocked),
+        finalTitle,
+        finalBorder,
+        finalMate,
+        finalCardBack,
+        Date.now(),
+        deviceToken
+      );
+
+      // Merge missions progress/claimed if provided for today
+      if (Array.isArray(missions)) {
+        for (const m of missions) {
+          if (!m || !m.id) continue;
+          const target = typeof m.target === 'number' ? m.target : 1;
+          const progress = typeof m.progress === 'number' ? m.progress : 0;
+          const completed = m.completed ? 1 : 0;
+          const claimed = m.claimed ? 1 : 0;
+
+          db.prepare(`
+            INSERT INTO player_missions (device_token, date, mission_id, progress, target, completed, claimed)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(device_token, date, mission_id) DO UPDATE SET
+              progress = MAX(player_missions.progress, excluded.progress),
+              completed = MAX(player_missions.completed, excluded.completed),
+              claimed = MAX(player_missions.claimed, excluded.claimed)
+          `).run(deviceToken, today, m.id, progress, target, completed, claimed);
+        }
+      }
+
+      return {
+        success: true,
+        profile: this.getProfile(deviceToken)
+      };
+    });
   }
 
   public static recordMatchResult(
@@ -485,47 +486,88 @@ export class ProfileService {
       totalPointsScored?: number;
     }
   ): { profile: PlayerProfileDTO; coinsEarned: number; capped: boolean; reason?: string } {
-    const player = this.ensurePlayer(deviceToken);
-    const today = getTodayDateString();
+    return withImmediateTransaction((db) => {
+      const player = this.ensurePlayer(deviceToken);
+      const today = getTodayDateString();
 
-    const isPrivate = Boolean(options?.isPrivateRoom);
-    const isEarlyForfeit = Boolean(options?.isForfeit && (options?.totalPointsScored ?? 0) < 5);
+      const isPrivate = Boolean(options?.isPrivateRoom);
+      const isEarlyForfeit = Boolean(options?.isForfeit && (options?.totalPointsScored ?? 0) < 5);
 
-    let actualCoinsEarned = 0;
-    let isCapped = false;
-    let reason = 'completed';
+      let actualCoinsEarned = 0;
+      let isCapped = false;
+      let reason = 'completed';
 
-    if (isPrivate) {
-      actualCoinsEarned = 0;
-      reason = 'private_room';
-    } else if (isEarlyForfeit) {
-      actualCoinsEarned = 0;
-      reason = 'early_forfeit';
-    } else {
-      // 1. Calculate coins with daily cap of 20
-      const rawEarn = won ? 2 : 1;
-      const availableCap = Math.max(0, 20 - player.coins_earned_today);
-      actualCoinsEarned = Math.min(rawEarn, availableCap);
-      isCapped = rawEarn > availableCap;
+      if (isPrivate) {
+        actualCoinsEarned = 0;
+        reason = 'private_room';
+      } else if (isEarlyForfeit) {
+        actualCoinsEarned = 0;
+        reason = 'early_forfeit';
+      } else {
+        // 1. Calculate coins with daily cap of 20
+        const rawEarn = won ? 2 : 1;
+        const availableCap = Math.max(0, 20 - player.coins_earned_today);
+        actualCoinsEarned = Math.min(rawEarn, availableCap);
+        isCapped = rawEarn > availableCap;
 
-      const newCoins = player.coins + actualCoinsEarned;
-      const newEarnedToday = player.coins_earned_today + actualCoinsEarned;
+        const newCoins = player.coins + actualCoinsEarned;
+        const newEarnedToday = player.coins_earned_today + actualCoinsEarned;
 
-      db.prepare(`
-        UPDATE players
-        SET coins = ?, coins_earned_today = ?, last_earn_date = ?, updated_at = ?
-        WHERE device_token = ?
-      `).run(newCoins, newEarnedToday, today, Date.now(), deviceToken);
-    }
-
-    // 2. Advance matching daily missions (only if not private room and not early forfeit)
-    if (!isPrivate && !isEarlyForfeit) {
-      const eventCounts: Record<string, number> = {};
-      for (const ev of matchEvents) {
-        eventCounts[ev] = (eventCounts[ev] || 0) + 1;
+        db.prepare(`
+          UPDATE players
+          SET coins = ?, coins_earned_today = ?, last_earn_date = ?, updated_at = ?
+          WHERE device_token = ?
+        `).run(newCoins, newEarnedToday, today, Date.now(), deviceToken);
       }
-      // Implicit 'play_match' for any legitimate completed match
-      eventCounts['play_match'] = Math.max(1, eventCounts['play_match'] || 0);
+
+      // 2. Advance matching daily missions (only if not private room and not early forfeit)
+      if (!isPrivate && !isEarlyForfeit) {
+        const eventCounts: Record<string, number> = {};
+        for (const ev of matchEvents) {
+          eventCounts[ev] = (eventCounts[ev] || 0) + 1;
+        }
+        // Implicit 'play_match' for any legitimate completed match
+        eventCounts['play_match'] = Math.max(1, eventCounts['play_match'] || 0);
+
+        const rawMissions = db.prepare(`
+          SELECT pm.*
+          FROM player_missions pm
+          WHERE pm.device_token = ? AND pm.date = ? AND pm.completed = 0
+        `).all(deviceToken, today) as any[];
+
+        for (const rm of rawMissions) {
+          const def = MISSIONS_POOL.find(m => m.id === rm.mission_id);
+          if (def && eventCounts[def.eventKey]) {
+            const inc = eventCounts[def.eventKey];
+            const newProgress = Math.min(rm.target, rm.progress + inc);
+            const isDone = newProgress >= rm.target ? 1 : 0;
+            db.prepare(`
+              UPDATE player_missions
+              SET progress = ?, completed = ?
+              WHERE device_token = ? AND date = ? AND mission_id = ?
+            `).run(newProgress, isDone, deviceToken, today, rm.mission_id);
+          }
+        }
+      }
+
+      const updatedProfile = this.getProfile(deviceToken);
+      return {
+        profile: updatedProfile,
+        coinsEarned: actualCoinsEarned,
+        capped: isCapped,
+        reason
+      };
+    });
+  }
+
+  public static recordEvent(
+    deviceToken: string,
+    eventKey: string,
+    count: number = 1
+  ): { profile: PlayerProfileDTO } {
+    return withImmediateTransaction((db) => {
+      this.ensurePlayer(deviceToken);
+      const today = getTodayDateString();
 
       const rawMissions = db.prepare(`
         SELECT pm.*
@@ -535,9 +577,8 @@ export class ProfileService {
 
       for (const rm of rawMissions) {
         const def = MISSIONS_POOL.find(m => m.id === rm.mission_id);
-        if (def && eventCounts[def.eventKey]) {
-          const inc = eventCounts[def.eventKey];
-          const newProgress = Math.min(rm.target, rm.progress + inc);
+        if (def && def.eventKey === eventKey) {
+          const newProgress = Math.min(rm.target, rm.progress + count);
           const isDone = newProgress >= rm.target ? 1 : 0;
           db.prepare(`
             UPDATE player_missions
@@ -546,181 +587,157 @@ export class ProfileService {
           `).run(newProgress, isDone, deviceToken, today, rm.mission_id);
         }
       }
-    }
 
-    const updatedProfile = this.getProfile(deviceToken);
-    return {
-      profile: updatedProfile,
-      coinsEarned: actualCoinsEarned,
-      capped: isCapped,
-      reason
-    };
-  }
-
-  public static recordEvent(
-    deviceToken: string,
-    eventKey: string,
-    count: number = 1
-  ): { profile: PlayerProfileDTO } {
-    this.ensurePlayer(deviceToken);
-    const today = getTodayDateString();
-
-    const rawMissions = db.prepare(`
-      SELECT pm.*
-      FROM player_missions pm
-      WHERE pm.device_token = ? AND pm.date = ? AND pm.completed = 0
-    `).all(deviceToken, today) as any[];
-
-    for (const rm of rawMissions) {
-      const def = MISSIONS_POOL.find(m => m.id === rm.mission_id);
-      if (def && def.eventKey === eventKey) {
-        const newProgress = Math.min(rm.target, rm.progress + count);
-        const isDone = newProgress >= rm.target ? 1 : 0;
-        db.prepare(`
-          UPDATE player_missions
-          SET progress = ?, completed = ?
-          WHERE device_token = ? AND date = ? AND mission_id = ?
-        `).run(newProgress, isDone, deviceToken, today, rm.mission_id);
-      }
-    }
-
-    return { profile: this.getProfile(deviceToken) };
+      return { profile: this.getProfile(deviceToken) };
+    });
   }
 
   public static claimMission(deviceToken: string, missionId: string): { success: boolean; profile: PlayerProfileDTO; bonusAwarded: boolean } {
-    const today = getTodayDateString();
-    const mission = db.prepare(`
-      SELECT * FROM player_missions
-      WHERE device_token = ? AND date = ? AND mission_id = ?
-    `).get(deviceToken, today, missionId) as any;
+    return withImmediateTransaction((db) => {
+      const today = getTodayDateString();
+      const mission = db.prepare(`
+        SELECT * FROM player_missions
+        WHERE device_token = ? AND date = ? AND mission_id = ?
+      `).get(deviceToken, today, missionId) as any;
 
-    if (!mission || mission.completed !== 1 || mission.claimed === 1) {
-      return { success: false, profile: this.getProfile(deviceToken), bonusAwarded: false };
-    }
+      if (!mission || mission.completed !== 1 || mission.claimed === 1) {
+        return { success: false, profile: this.getProfile(deviceToken), bonusAwarded: false };
+      }
 
-    // Mark as claimed
-    db.prepare(`
-      UPDATE player_missions
-      SET claimed = 1
-      WHERE device_token = ? AND date = ? AND mission_id = ?
-    `).run(deviceToken, today, missionId);
+      // Mark as claimed atomically
+      const claimRes = db.prepare(`
+        UPDATE player_missions
+        SET claimed = 1
+        WHERE device_token = ? AND date = ? AND mission_id = ? AND completed = 1 AND claimed = 0
+      `).run(deviceToken, today, missionId);
 
-    // Add +3 coins
-    let coinsToAdd = 3;
+      if (Number(claimRes.changes) !== 1) {
+        return { success: false, profile: this.getProfile(deviceToken), bonusAwarded: false };
+      }
 
-    // Check if this was the last of the 3 daily missions for the "Día Perfecto" bonus (+2 coins)
-    const allMissions = db.prepare(`
-      SELECT * FROM player_missions
-      WHERE device_token = ? AND date = ?
-    `).all(deviceToken, today) as any[];
+      // Add +3 coins
+      let coinsToAdd = 3;
 
-    let bonusAwarded = false;
-    if (allMissions.length === 3 && allMissions.every(m => m.claimed === 1 || m.mission_id === missionId)) {
-      coinsToAdd += 2; // Bonus
-      bonusAwarded = true;
-    }
+      // Check if this was the last of the 3 daily missions for the "Día Perfecto" bonus (+2 coins)
+      const allMissions = db.prepare(`
+        SELECT * FROM player_missions
+        WHERE device_token = ? AND date = ?
+      `).all(deviceToken, today) as any[];
 
-    db.prepare(`
-      UPDATE players
-      SET coins = coins + ?, updated_at = ?
-      WHERE device_token = ?
-    `).run(coinsToAdd, Date.now(), deviceToken);
+      let bonusAwarded = false;
+      if (allMissions.length === 3 && allMissions.every(m => m.claimed === 1)) {
+        coinsToAdd += 2; // Bonus
+        bonusAwarded = true;
+      }
 
-    return {
-      success: true,
-      profile: this.getProfile(deviceToken),
-      bonusAwarded
-    };
+      db.prepare(`
+        UPDATE players
+        SET coins = coins + ?, updated_at = ?
+        WHERE device_token = ?
+      `).run(coinsToAdd, Date.now(), deviceToken);
+
+      return {
+        success: true,
+        profile: this.getProfile(deviceToken),
+        bonusAwarded
+      };
+    });
   }
 
   public static buyItem(deviceToken: string, itemId: string): { success: boolean; error?: string; profile: PlayerProfileDTO } {
-    const item = STORE_CATALOG[itemId];
-    if (!item) {
-      return { success: false, error: 'Artículo no encontrado', profile: this.getProfile(deviceToken) };
-    }
+    return withImmediateTransaction((db) => {
+      const item = STORE_CATALOG[itemId];
+      if (!item) {
+        return { success: false, error: 'Artículo no encontrado', profile: this.getProfile(deviceToken) };
+      }
 
-    const player = this.ensurePlayer(deviceToken);
-    const unlocked = JSON.parse(player.unlocked_items || '[]') as string[];
+      const player = this.ensurePlayer(deviceToken);
+      const unlocked = JSON.parse(player.unlocked_items || '[]') as string[];
 
-    if (unlocked.includes(itemId)) {
-      return { success: false, error: 'Ya tenés este artículo desbloqueado', profile: this.getProfile(deviceToken) };
-    }
+      if (unlocked.includes(itemId)) {
+        return { success: false, error: 'Ya tenés este artículo desbloqueado', profile: this.getProfile(deviceToken) };
+      }
 
-    if (player.coins < item.price) {
-      return { success: false, error: `Te faltan ${item.price - player.coins} monedas`, profile: this.getProfile(deviceToken) };
-    }
+      if (player.coins < item.price) {
+        return { success: false, error: `Te faltan ${item.price - player.coins} monedas`, profile: this.getProfile(deviceToken) };
+      }
 
-    const newCoins = player.coins - item.price;
-    unlocked.push(itemId);
+      const newCoins = player.coins - item.price;
+      unlocked.push(itemId);
 
-    db.prepare(`
-      UPDATE players
-      SET coins = ?, unlocked_items = ?, updated_at = ?
-      WHERE device_token = ?
-    `).run(newCoins, JSON.stringify(unlocked), Date.now(), deviceToken);
+      db.prepare(`
+        UPDATE players
+        SET coins = ?, unlocked_items = ?, updated_at = ?
+        WHERE device_token = ?
+      `).run(newCoins, JSON.stringify(unlocked), Date.now(), deviceToken);
 
-    return {
-      success: true,
-      profile: this.getProfile(deviceToken)
-    };
+      return {
+        success: true,
+        profile: this.getProfile(deviceToken)
+      };
+    });
   }
 
   public static equipItem(deviceToken: string, itemId: string): { success: boolean; profile: PlayerProfileDTO } {
-    const item = STORE_CATALOG[itemId];
-    if (!item) {
-      return { success: false, profile: this.getProfile(deviceToken) };
-    }
+    return withImmediateTransaction((db) => {
+      const item = STORE_CATALOG[itemId];
+      if (!item) {
+        return { success: false, profile: this.getProfile(deviceToken) };
+      }
 
-    const player = this.ensurePlayer(deviceToken);
-    const unlocked = JSON.parse(player.unlocked_items || '[]') as string[];
+      const player = this.ensurePlayer(deviceToken);
+      const unlocked = JSON.parse(player.unlocked_items || '[]') as string[];
 
-    if (!unlocked.includes(itemId)) {
-      return { success: false, profile: this.getProfile(deviceToken) };
-    }
+      if (!unlocked.includes(itemId)) {
+        return { success: false, profile: this.getProfile(deviceToken) };
+      }
 
-    let field = '';
-    let val = '';
+      let field = '';
+      let val = '';
 
-    if (item.category === 'title') {
-      field = 'equipped_title';
-      val = item.name;
-    } else if (item.category === 'mate') {
-      field = 'equipped_mate';
-      val = item.id.replace('mate_', '');
-    } else if (item.category === 'border') {
-      field = 'equipped_border';
-      val = item.id.replace('border_', '');
-    } else if (item.category === 'cardBack') {
-      field = 'equipped_card_back';
-      val = item.id.replace('card_', '');
-    }
+      if (item.category === 'title') {
+        field = 'equipped_title';
+        val = item.name;
+      } else if (item.category === 'mate') {
+        field = 'equipped_mate';
+        val = item.id.replace('mate_', '');
+      } else if (item.category === 'border') {
+        field = 'equipped_border';
+        val = item.id.replace('border_', '');
+      } else if (item.category === 'cardBack') {
+        field = 'equipped_card_back';
+        val = item.id.replace('card_', '');
+      }
 
-    if (field) {
-      db.prepare(`UPDATE players SET ${field} = ?, updated_at = ? WHERE device_token = ?`).run(val, Date.now(), deviceToken);
-    }
+      if (field) {
+        db.prepare(`UPDATE players SET ${field} = ?, updated_at = ? WHERE device_token = ?`).run(val, Date.now(), deviceToken);
+      }
 
-    return {
-      success: true,
-      profile: this.getProfile(deviceToken)
-    };
+      return {
+        success: true,
+        profile: this.getProfile(deviceToken)
+      };
+    });
   }
 
   public static updatePlayerName(deviceToken: string, newName: string): { success: boolean; error?: string; profile: PlayerProfileDTO } {
-    this.ensurePlayer(deviceToken);
-    const trimmed = (newName || '').trim();
-    if (!trimmed || trimmed.length < 2) {
-      return { success: false, error: 'El apodo debe tener al menos 2 caracteres', profile: this.getProfile(deviceToken) };
-    }
-    if (trimmed.length > 20) {
-      return { success: false, error: 'El apodo no puede exceder 20 caracteres', profile: this.getProfile(deviceToken) };
-    }
+    return withImmediateTransaction((db) => {
+      this.ensurePlayer(deviceToken);
+      const trimmed = (newName || '').trim();
+      if (!trimmed || trimmed.length < 2) {
+        return { success: false, error: 'El apodo debe tener al menos 2 caracteres', profile: this.getProfile(deviceToken) };
+      }
+      if (trimmed.length > 20) {
+        return { success: false, error: 'El apodo no puede exceder 20 caracteres', profile: this.getProfile(deviceToken) };
+      }
 
-    db.prepare(`UPDATE players SET player_name = ?, updated_at = ? WHERE device_token = ?`).run(trimmed, Date.now(), deviceToken);
+      db.prepare(`UPDATE players SET player_name = ?, updated_at = ? WHERE device_token = ?`).run(trimmed, Date.now(), deviceToken);
 
-    return {
-      success: true,
-      profile: this.getProfile(deviceToken)
-    };
+      return {
+        success: true,
+        profile: this.getProfile(deviceToken)
+      };
+    });
   }
 
   // Rate limiting for device pairing attempts (max 5 failed attempts per 10 minutes)
@@ -752,32 +769,33 @@ export class ProfileService {
   }
 
   public static generateEphemeralSyncCode(sourceDeviceToken: string): { success: boolean; code?: string; expiresAt?: number; error?: string } {
-    this.ensurePlayer(sourceDeviceToken);
-    const now = Date.now();
+    return withImmediateTransaction((db) => {
+      this.ensurePlayer(sourceDeviceToken);
+      const now = Date.now();
 
-    // Purge expired tokens
-    db.prepare('DELETE FROM sync_tokens WHERE expires_at < ?').run(now);
-    // Invalidate any previous token for this source device
-    db.prepare('DELETE FROM sync_tokens WHERE source_device_token = ?').run(sourceDeviceToken);
+      // Purge expired tokens
+      db.prepare('DELETE FROM sync_tokens WHERE expires_at < ?').run(now);
+      // Invalidate any previous token for this source device
+      db.prepare('DELETE FROM sync_tokens WHERE source_device_token = ?').run(sourceDeviceToken);
 
-    // Generate clean 6-character code (TRUCO-XXXX)
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    let code = 'TRUCO-';
-    for (let i = 0; i < 4; i++) {
-      code += chars[Math.floor(Math.random() * chars.length)];
-    }
+      // Generate clean 6-character CSPRNG code (TRUCO-XXXXXX)
+      let code = createEphemeralSyncCode();
+      while (db.prepare('SELECT 1 FROM sync_tokens WHERE code = ?').get(code)) {
+        code = createEphemeralSyncCode();
+      }
 
-    const expiresAt = now + 5 * 60 * 1000; // 5 minutes
-    db.prepare(`
-      INSERT INTO sync_tokens (code, source_device_token, target_device_token, status, expires_at, created_at)
-      VALUES (?, ?, NULL, 'pending', ?, ?)
-    `).run(code, sourceDeviceToken, expiresAt, now);
+      const expiresAt = now + 5 * 60 * 1000; // 5 minutes
+      db.prepare(`
+        INSERT INTO sync_tokens (code, source_device_token, target_device_token, status, expires_at, created_at)
+        VALUES (?, ?, NULL, 'pending', ?, ?)
+      `).run(code, sourceDeviceToken, expiresAt, now);
 
-    return {
-      success: true,
-      code,
-      expiresAt
-    };
+      return {
+        success: true,
+        code,
+        expiresAt
+      };
+    });
   }
 
   public static requestDeviceLink(targetDeviceToken: string, code: string): { success: boolean; error?: string; status?: string } {
@@ -788,74 +806,82 @@ export class ProfileService {
       return { success: false, error: 'Demasiados intentos fallidos. Por seguridad, esperá 10 minutos.' };
     }
 
-    this.ensurePlayer(targetDeviceToken);
+    return withImmediateTransaction((db) => {
+      this.ensurePlayer(targetDeviceToken);
 
-    const tokenRecord = db.prepare('SELECT * FROM sync_tokens WHERE code = ?').get(cleanCode) as any;
-    if (!tokenRecord || now > tokenRecord.expires_at) {
-      this.recordFailedAttempt(targetDeviceToken);
-      return { success: false, error: 'Código inválido o expirado. Generá uno nuevo en tu otro dispositivo.' };
-    }
+      const tokenRecord = db.prepare('SELECT * FROM sync_tokens WHERE code = ?').get(cleanCode) as any;
+      if (!tokenRecord || now > tokenRecord.expires_at) {
+        this.recordFailedAttempt(targetDeviceToken);
+        return { success: false, error: 'Código inválido o expirado. Generá uno nuevo en tu otro dispositivo.' };
+      }
 
-    if (tokenRecord.source_device_token === targetDeviceToken) {
-      return { success: false, error: 'No podés vincular tu dispositivo consigo mismo.' };
-    }
+      if (tokenRecord.source_device_token === targetDeviceToken) {
+        return { success: false, error: 'No podés vincular tu dispositivo consigo mismo.' };
+      }
 
-    if (tokenRecord.status !== 'pending') {
-      return { success: false, error: 'Este código ya está en proceso o ya fue utilizado.' };
-    }
+      if (tokenRecord.status !== 'pending') {
+        return { success: false, error: 'Este código ya está en proceso o ya fue utilizado.' };
+      }
 
-    this.clearFailedAttempts(targetDeviceToken);
+      // Update token status to requested atomically
+      const updateRes = db.prepare(`
+        UPDATE sync_tokens
+        SET target_device_token = ?, status = 'requested'
+        WHERE code = ? AND status = 'pending'
+      `).run(targetDeviceToken, cleanCode);
 
-    // Update token status to requested
-    db.prepare(`
-      UPDATE sync_tokens
-      SET target_device_token = ?, status = 'requested'
-      WHERE code = ?
-    `).run(targetDeviceToken, cleanCode);
+      if (Number(updateRes.changes) !== 1) {
+        return { success: false, error: 'Este código ya está en proceso o ya fue utilizado.' };
+      }
 
-    return {
-      success: true,
-      status: 'requested'
-    };
+      this.clearFailedAttempts(targetDeviceToken);
+
+      return {
+        success: true,
+        status: 'requested'
+      };
+    });
   }
 
   public static checkSyncStatus(deviceToken: string, code: string): { status: string; targetName?: string; expiresAt?: number; profile?: PlayerProfileDTO } {
     const cleanCode = code.trim().toUpperCase();
     const now = Date.now();
 
-    const tokenRecord = db.prepare('SELECT * FROM sync_tokens WHERE code = ?').get(cleanCode) as any;
-    if (!tokenRecord) {
-      return { status: 'expired' };
-    }
+    return withImmediateTransaction((db) => {
+      const tokenRecord = db.prepare('SELECT * FROM sync_tokens WHERE code = ?').get(cleanCode) as any;
+      if (!tokenRecord) {
+        return { status: 'expired' };
+      }
 
-    if (now > tokenRecord.expires_at) {
-      db.prepare('DELETE FROM sync_tokens WHERE code = ?').run(cleanCode);
-      return { status: 'expired' };
-    }
+      if (now > tokenRecord.expires_at) {
+        db.prepare('DELETE FROM sync_tokens WHERE code = ?').run(cleanCode);
+        return { status: 'expired' };
+      }
 
-    let targetName = undefined;
-    if (tokenRecord.target_device_token) {
-      const targetPlayer = db.prepare('SELECT player_name FROM players WHERE device_token = ?').get(tokenRecord.target_device_token) as any;
-      targetName = targetPlayer?.player_name || 'Nuevo Dispositivo';
-    }
+      let targetName = undefined;
+      if (tokenRecord.target_device_token) {
+        const targetPlayer = db.prepare('SELECT player_name FROM players WHERE device_token = ?').get(tokenRecord.target_device_token) as any;
+        targetName = targetPlayer?.player_name || 'Nuevo Dispositivo';
+      }
 
-    // If target device checks and status is approved, return updated profile and delete consumed token
-    if (tokenRecord.target_device_token === deviceToken && (tokenRecord.status === 'approved_mirror' || tokenRecord.status === 'approved_transfer')) {
-      const updatedProfile = this.getProfile(deviceToken);
-      // Consume token immediately
-      db.prepare('DELETE FROM sync_tokens WHERE code = ?').run(cleanCode);
+      // If target device checks and status is approved, return updated profile and delete consumed token
+      if (tokenRecord.target_device_token === deviceToken && (tokenRecord.status === 'approved_mirror' || tokenRecord.status === 'approved_transfer')) {
+        const updatedProfile = this.getProfile(deviceToken);
+        // Consume token immediately
+        db.prepare('DELETE FROM sync_tokens WHERE code = ?').run(cleanCode);
+        return {
+          status: tokenRecord.status,
+          expiresAt: tokenRecord.expires_at,
+          profile: updatedProfile
+        };
+      }
+
       return {
         status: tokenRecord.status,
-        expiresAt: tokenRecord.expires_at,
-        profile: updatedProfile
+        targetName,
+        expiresAt: tokenRecord.expires_at
       };
-    }
-
-    return {
-      status: tokenRecord.status,
-      targetName,
-      expiresAt: tokenRecord.expires_at
-    };
+    });
   }
 
   public static resolveSyncRequest(
@@ -866,95 +892,97 @@ export class ProfileService {
     const cleanCode = code.trim().toUpperCase();
     const now = Date.now();
 
-    const tokenRecord = db.prepare('SELECT * FROM sync_tokens WHERE code = ? AND source_device_token = ?').get(cleanCode, sourceDeviceToken) as any;
-    if (!tokenRecord || now > tokenRecord.expires_at) {
-      return { success: false, error: 'Código no encontrado o expirado' };
-    }
+    return withImmediateTransaction((db) => {
+      const tokenRecord = db.prepare('SELECT * FROM sync_tokens WHERE code = ? AND source_device_token = ?').get(cleanCode, sourceDeviceToken) as any;
+      if (!tokenRecord || now > tokenRecord.expires_at) {
+        return { success: false, error: 'Código no encontrado o expirado' };
+      }
 
-    if (tokenRecord.status !== 'requested' || !tokenRecord.target_device_token) {
-      return { success: false, error: 'No hay ninguna solicitud pendiente para este código' };
-    }
+      if (tokenRecord.status !== 'requested' || !tokenRecord.target_device_token) {
+        return { success: false, error: 'No hay ninguna solicitud pendiente para este código' };
+      }
 
-    const targetDeviceToken = tokenRecord.target_device_token;
-    const sourcePlayer = db.prepare('SELECT * FROM players WHERE device_token = ?').get(sourceDeviceToken) as any;
-    if (!sourcePlayer) {
-      return { success: false, error: 'Perfil de origen no encontrado' };
-    }
+      const targetDeviceToken = tokenRecord.target_device_token;
+      const sourcePlayer = db.prepare('SELECT * FROM players WHERE device_token = ?').get(sourceDeviceToken) as any;
+      if (!sourcePlayer) {
+        return { success: false, error: 'Perfil de origen no encontrado' };
+      }
 
-    if (action === 'reject') {
-      db.prepare(`UPDATE sync_tokens SET status = 'rejected' WHERE code = ?`).run(cleanCode);
-      return {
-        success: true,
-        profile: this.getProfile(sourceDeviceToken)
-      };
-    }
+      if (action === 'reject') {
+        db.prepare(`UPDATE sync_tokens SET status = 'rejected' WHERE code = ?`).run(cleanCode);
+        return {
+          success: true,
+          profile: this.getProfile(sourceDeviceToken)
+        };
+      }
 
-    if (action === 'mirror') {
-      // Both devices share the same profile data
-      db.prepare(`
-        UPDATE players
-        SET coins = ?, equipped_title = ?, equipped_border = ?, equipped_mate = ?, equipped_card_back = ?, unlocked_items = ?, updated_at = ?
-        WHERE device_token = ?
-      `).run(
-        sourcePlayer.coins,
-        sourcePlayer.equipped_title,
-        sourcePlayer.equipped_border,
-        sourcePlayer.equipped_mate,
-        sourcePlayer.equipped_card_back,
-        sourcePlayer.unlocked_items,
-        Date.now(),
-        targetDeviceToken
-      );
+      if (action === 'mirror') {
+        // Both devices share the same profile data
+        db.prepare(`
+          UPDATE players
+          SET coins = ?, equipped_title = ?, equipped_border = ?, equipped_mate = ?, equipped_card_back = ?, unlocked_items = ?, updated_at = ?
+          WHERE device_token = ?
+        `).run(
+          sourcePlayer.coins,
+          sourcePlayer.equipped_title,
+          sourcePlayer.equipped_border,
+          sourcePlayer.equipped_mate,
+          sourcePlayer.equipped_card_back,
+          sourcePlayer.unlocked_items,
+          Date.now(),
+          targetDeviceToken
+        );
 
-      db.prepare(`UPDATE sync_tokens SET status = 'approved_mirror' WHERE code = ?`).run(cleanCode);
+        db.prepare(`UPDATE sync_tokens SET status = 'approved_mirror' WHERE code = ?`).run(cleanCode);
 
-      return {
-        success: true,
-        profile: this.getProfile(sourceDeviceToken)
-      };
-    }
+        return {
+          success: true,
+          profile: this.getProfile(sourceDeviceToken)
+        };
+      }
 
-    if (action === 'transfer') {
-      // 1. Copy data to target device
-      db.prepare(`
-        UPDATE players
-        SET coins = ?, equipped_title = ?, equipped_border = ?, equipped_mate = ?, equipped_card_back = ?, unlocked_items = ?, updated_at = ?
-        WHERE device_token = ?
-      `).run(
-        sourcePlayer.coins,
-        sourcePlayer.equipped_title,
-        sourcePlayer.equipped_border,
-        sourcePlayer.equipped_mate,
-        sourcePlayer.equipped_card_back,
-        sourcePlayer.unlocked_items,
-        Date.now(),
-        targetDeviceToken
-      );
+      if (action === 'transfer') {
+        // 1. Copy data to target device
+        db.prepare(`
+          UPDATE players
+          SET coins = ?, equipped_title = ?, equipped_border = ?, equipped_mate = ?, equipped_card_back = ?, unlocked_items = ?, updated_at = ?
+          WHERE device_token = ?
+        `).run(
+          sourcePlayer.coins,
+          sourcePlayer.equipped_title,
+          sourcePlayer.equipped_border,
+          sourcePlayer.equipped_mate,
+          sourcePlayer.equipped_card_back,
+          sourcePlayer.unlocked_items,
+          Date.now(),
+          targetDeviceToken
+        );
 
-      // 2. Reset old device to fresh novato account
-      const defaultUnlocked = JSON.stringify(['mate_calabaza', 'title_novato', 'border_default', 'card_clasico']);
-      db.prepare(`
-        UPDATE players
-        SET coins = 0,
-            coins_earned_today = 0,
-            equipped_title = 'Novato de Pulpería',
-            equipped_border = 'default',
-            equipped_mate = 'calabaza',
-            equipped_card_back = 'clasico',
-            unlocked_items = ?,
-            updated_at = ?
-        WHERE device_token = ?
-      `).run(defaultUnlocked, Date.now(), sourceDeviceToken);
+        // 2. Reset old device to fresh novato account
+        const defaultUnlocked = JSON.stringify(['mate_calabaza', 'title_novato', 'border_default', 'card_clasico']);
+        db.prepare(`
+          UPDATE players
+          SET coins = 0,
+              coins_earned_today = 0,
+              equipped_title = 'Novato de Pulpería',
+              equipped_border = 'default',
+              equipped_mate = 'calabaza',
+              equipped_card_back = 'clasico',
+              unlocked_items = ?,
+              updated_at = ?
+          WHERE device_token = ?
+        `).run(defaultUnlocked, Date.now(), sourceDeviceToken);
 
-      db.prepare(`UPDATE sync_tokens SET status = 'approved_transfer' WHERE code = ?`).run(cleanCode);
+        db.prepare(`UPDATE sync_tokens SET status = 'approved_transfer' WHERE code = ?`).run(cleanCode);
 
-      return {
-        success: true,
-        profile: this.getProfile(sourceDeviceToken)
-      };
-    }
+        return {
+          success: true,
+          profile: this.getProfile(sourceDeviceToken)
+        };
+      }
 
-    return { success: false, error: 'Acción no válida' };
+      return { success: false, error: 'Acción no válida' };
+    });
   }
 
   // Backward compatibility alias

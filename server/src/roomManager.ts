@@ -10,6 +10,7 @@ import {
 } from '@truco/core';
 import { WebSocket } from 'ws';
 import { ServerMessage } from './protocol';
+import { generateRoomId as createRoomId, generateReconnectToken } from './cryptoTokens';
 
 export interface PlayerSession {
   id: PlayerId;
@@ -47,10 +48,17 @@ export interface QueuedPlayer {
 export class RoomManager {
   private rooms: Map<string, GameRoom> = new Map();
   private matchmakingQueue: QueuedPlayer[] = [];
+  private cleanupInterval: NodeJS.Timeout;
 
   constructor() {
     // Background garbage collection for inactive rooms
-    setInterval(() => this.cleanupInactiveRooms(), 60000);
+    this.cleanupInterval = setInterval(() => this.cleanupInactiveRooms(), 60000);
+    this.cleanupInterval.unref();
+  }
+
+  public destroy(): void {
+    clearInterval(this.cleanupInterval);
+    this.closeAllRooms();
   }
 
   public findMatch(playerName: string, config: MatchConfig, socket: WebSocket): { matched: boolean; room?: GameRoom } {
@@ -591,15 +599,14 @@ export class RoomManager {
   }
 
   private generateRoomId(): string {
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    let code = '';
-    for (let i = 0; i < 6; i++) {
-      code += chars.charAt(Math.floor(Math.random() * chars.length));
+    let code = createRoomId();
+    while (this.rooms.has(code)) {
+      code = createRoomId();
     }
     return code;
   }
 
   private generateToken(): string {
-    return Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+    return generateReconnectToken();
   }
 }

@@ -1,0 +1,158 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { initDatabase, closeDatabase, getDb } from '../src/db';
+import { ProfileService, getTodayDateString } from '../src/profileService';
+
+const SYNC_CODE_REGEX = /^TRUCO-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/;
+
+describe('ProfileService transactional integrity', () => {
+  let dbPath: string;
+
+  beforeEach(() => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'truco-profile-tx-'));
+    dbPath = path.join(dir, 'test.db');
+    initDatabase(dbPath);
+  });
+
+  afterEach(() => {
+    closeDatabase();
+    const dir = path.dirname(dbPath);
+    if (fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ensurePlayer creates a profile with TRUCO-XXXXXX syncCode and is idempotent', () => {
+    const first = ProfileService.getProfile('dev_a', 'Carlos');
+    const second = ProfileService.getProfile('dev_a', 'Carlos');
+
+    expect(first.playerName).toBe('Carlos');
+    expect(first.coins).toBe(5);
+    expect(first.syncCode).toMatch(SYNC_CODE_REGEX);
+    expect(second.syncCode).toBe(first.syncCode);
+    expect(second.coins).toBe(first.coins);
+  });
+
+  it('buyItem deducts atomically, rejects duplicate purchase, and rejects insufficient coins', () => {
+    ProfileService.getProfile('buyer_tok', 'Comprador');
+    // mate_algarrobo costs 12; default balance is 5 -> insufficient
+    const tooPoor = ProfileService.buyItem('buyer_tok', 'mate_algarrobo');
+    expect(tooPoor.success).toBe(false);
+    expect(tooPoor.profile.coins).toBe(5);
+    expect(tooPoor.profile.unlockedItems).not.toContain('mate_algarrobo');
+
+    // Grant 20 coins directly in test DB
+    getDb().prepare('UPDATE players SET coins = 20 WHERE device_token = ?').run('buyer_tok');
+
+    const firstBuy = ProfileService.buyItem('buyer_tok', 'mate_algarrobo');
+    expect(firstBuy.success).toBe(true);
+    expect(firstBuy.profile.coins).toBe(8);
+    expect(firstBuy.profile.unlockedItems).toContain('mate_algarrobo');
+
+    const dupBuy = ProfileService.buyItem('buyer_tok', 'mate_algarrobo');
+    expect(dupBuy.success).toBe(false);
+    expect(dupBuy.profile.coins).toBe(8);
+  });
+
+  it('claimMission awards +3 per mission, +2 bonus on 3rd, and blocks double-claiming', () => {
+    const profile = ProfileService.getProfile('mission_tok', 'Misionero');
+    const today = getTodayDateString();
+    expect(profile.missions).toHaveLength(3);
+
+    // Mark all 3 completed in test DB
+    getDb()
+      .prepare('UPDATE player_missions SET progress = target, completed = 1 WHERE device_token = ? AND date = ?')
+      .run('mission_tok', today);
+
+    const [m1, m2, m3] = profile.missions;
+
+    const c1 = ProfileService.claimMission('mission_tok', m1.id);
+    expect(c1.success).toBe(true);
+    expect(c1.bonusAwarded).toBe(false);
+    expect(c1.profile.coins).toBe(8); // 5 + 3
+
+    // Double-claim must fail without adding coins
+    const c1Again = ProfileService.claimMission('mission_tok', m1.id);
+    expect(c1Again.success).toBe(false);
+    expect(c1Again.profile.coins).toBe(8);
+
+    const c2 = ProfileService.claimMission('mission_tok', m2.id);
+    expect(c2.success).toBe(true);
+    expect(c2.bonusAwarded).toBe(false);
+    expect(c2.profile.coins).toBe(11); // 8 + 3
+
+    const c3 = ProfileService.claimMission('mission_tok', m3.id);
+    expect(c3.success).toBe(true);
+    expect(c3.bonusAwarded).toBe(true);
+    expect(c3.profile.coins).toBe(16); // 11 + 3 + 2 bonus
+  });
+
+  it('resolveSyncRequest mirrors and transfers profiles atomically', () => {
+    ProfileService.getProfile('src_mirror', 'Origen');
+    getDb().prepare('UPDATE players SET coins = 90, equipped_mate = ? WHERE device_token = ?').run('imperial', 'src_mirror');
+    ProfileService.getProfile('dst_mirror', 'Destino');
+
+    const genMirror = ProfileService.generateEphemeralSyncCode('src_mirror');
+    expect(genMirror.success).toBe(true);
+    expect(ProfileService.requestDeviceLink('dst_mirror', genMirror.code!).success).toBe(true);
+    expect(ProfileService.resolveSyncRequest('src_mirror', genMirror.code!, 'mirror').success).toBe(true);
+
+    const dstAfterMirror = ProfileService.getProfile('dst_mirror');
+    const srcAfterMirror = ProfileService.getProfile('src_mirror');
+    expect(dstAfterMirror.coins).toBe(90);
+    expect(dstAfterMirror.equippedMate).toBe('imperial');
+    expect(srcAfterMirror.coins).toBe(90);
+
+    // Transfer resets source and moves progress to target
+    ProfileService.getProfile('src_tx', 'OrigenTx');
+    getDb().prepare('UPDATE players SET coins = 75, equipped_mate = ? WHERE device_token = ?').run('algarrobo', 'src_tx');
+    ProfileService.getProfile('dst_tx', 'DestinoTx');
+
+    const genTx = ProfileService.generateEphemeralSyncCode('src_tx');
+    expect(ProfileService.requestDeviceLink('dst_tx', genTx.code!).success).toBe(true);
+    expect(ProfileService.resolveSyncRequest('src_tx', genTx.code!, 'transfer').success).toBe(true);
+
+    const srcAfterTx = ProfileService.getProfile('src_tx');
+    const dstAfterTx = ProfileService.getProfile('dst_tx');
+    expect(srcAfterTx.coins).toBe(0);
+    expect(srcAfterTx.equippedMate).toBe('calabaza');
+    expect(dstAfterTx.coins).toBe(75);
+    expect(dstAfterTx.equippedMate).toBe('algarrobo');
+  });
+
+  it('resolveSyncRequest transfer rolls back fully on mid-transaction SQLite failure', () => {
+    ProfileService.getProfile('src_rb', 'OrigenRB');
+    getDb().prepare('UPDATE players SET coins = 120, equipped_mate = ? WHERE device_token = ?').run('imperial', 'src_rb');
+    ProfileService.getProfile('dst_rb', 'DestinoRB');
+
+    const gen = ProfileService.generateEphemeralSyncCode('src_rb');
+    expect(ProfileService.requestDeviceLink('dst_rb', gen.code!).success).toBe(true);
+
+    // Abort when transfer tries to reset source player (2nd UPDATE inside transaction)
+    getDb().exec(`
+      CREATE TRIGGER fail_source_reset
+      BEFORE UPDATE ON players
+      WHEN NEW.device_token = 'src_rb' AND NEW.coins = 0
+      BEGIN
+        SELECT RAISE(ABORT, 'forced transfer failure');
+      END;
+    `);
+
+    expect(() => {
+      ProfileService.resolveSyncRequest('src_rb', gen.code!, 'transfer');
+    }).toThrow('forced transfer failure');
+
+    // Both source and target and sync_token status must remain intact
+    const src = getDb().prepare('SELECT coins, equipped_mate FROM players WHERE device_token = ?').get('src_rb') as any;
+    const dst = getDb().prepare('SELECT coins, equipped_mate FROM players WHERE device_token = ?').get('dst_rb') as any;
+    const tok = getDb().prepare('SELECT status FROM sync_tokens WHERE code = ?').get(gen.code!) as any;
+
+    expect(src.coins).toBe(120);
+    expect(src.equipped_mate).toBe('imperial');
+    expect(dst.coins).toBe(5);
+    expect(dst.equipped_mate).toBe('calabaza');
+    expect(tok.status).toBe('requested');
+  });
+});
