@@ -11,28 +11,52 @@ export interface EnvidoOdds {
 
 export function estimateEnvidoOdds(
   myCards: Card[],
-  playedCards: Card[] = [],
-  isMano: boolean = false
+  opponentVisibleCards: Card[] = [],
+  isMano: boolean = false,
+  rng: () => number = Math.random
 ): EnvidoOdds {
   const myValue = calculateEnvido(myCards);
-  const knownCards = new Set([...myCards, ...playedCards].map(c => c.id));
+  const visibleOpp = opponentVisibleCards.filter(c => !c.isCovered).slice(0, 3);
+  const knownCards = new Set([...myCards, ...visibleOpp].map(c => c.id));
   const remainingDeck = createDeck().filter(c => !knownCards.has(c.id));
+  const needed = Math.max(0, 3 - visibleOpp.length);
+  const drawCount = Math.min(needed, remainingDeck.length);
 
-  // Fast Monte Carlo sampling (500 random opponent 3-card hands)
+  if (drawCount === 0) {
+    const oppValue = calculateEnvido(visibleOpp);
+    if (myValue > oppValue) {
+      return { myValue, winProbability: 1, tieProbability: 0, lossProbability: 0 };
+    }
+    if (myValue < oppValue) {
+      return { myValue, winProbability: 0, tieProbability: 0, lossProbability: 1 };
+    }
+    return {
+      myValue,
+      winProbability: isMano ? 1 : 0,
+      tieProbability: 1,
+      lossProbability: isMano ? 0 : 1
+    };
+  }
+
+  // Fast Monte Carlo sampling (500 random completions of opponent's 3-card hand)
   const SAMPLES = 500;
   let wins = 0;
   let ties = 0;
   let losses = 0;
 
   for (let s = 0; s < SAMPLES; s++) {
-    // Pick 3 random distinct cards from remaining deck
-    const idx1 = Math.floor(Math.random() * remainingDeck.length);
-    let idx2 = Math.floor(Math.random() * remainingDeck.length);
-    while (idx2 === idx1) idx2 = Math.floor(Math.random() * remainingDeck.length);
-    let idx3 = Math.floor(Math.random() * remainingDeck.length);
-    while (idx3 === idx1 || idx3 === idx2) idx3 = Math.floor(Math.random() * remainingDeck.length);
+    const pickedIndices: number[] = [];
+    const sampled: Card[] = [];
 
-    const opponentCards = [remainingDeck[idx1], remainingDeck[idx2], remainingDeck[idx3]];
+    while (sampled.length < drawCount) {
+      const idx = Math.floor(rng() * remainingDeck.length);
+      if (!pickedIndices.includes(idx)) {
+        pickedIndices.push(idx);
+        sampled.push(remainingDeck[idx]);
+      }
+    }
+
+    const opponentCards = [...visibleOpp, ...sampled];
     const oppValue = calculateEnvido(opponentCards);
 
     if (myValue > oppValue) {
@@ -40,7 +64,6 @@ export function estimateEnvidoOdds(
     } else if (myValue < oppValue) {
       losses++;
     } else {
-      // Tie
       ties++;
       if (isMano) {
         wins++;
