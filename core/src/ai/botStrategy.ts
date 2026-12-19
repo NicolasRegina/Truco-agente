@@ -248,7 +248,7 @@ export function chooseBotAction(
     );
     const guaranteedHandWin =
       (trickIndex === 2 && canBeatVisibleOpp) ||
-      (trickIndex === 1 && (hasAdvantage || trick1Winner === 'parda') && canBeatVisibleOpp);
+      (trickIndex === 1 && (trick1Winner === botPlayer || trick1Winner === 'parda') && canBeatVisibleOpp);
 
     // "El envido está primero"
     if (available.includes('CALL_ENVIDO')) {

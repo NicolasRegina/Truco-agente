@@ -369,7 +369,9 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
             resumeAfterChant();
           }
         } else {
-          // Other player also has flor, wait for their call
+          // Other player also has flor: Flor cancels any pending Envido immediately
+          state.envido.isResolved = true;
+          state.envido.currentCall = null;
           state.phase = 'flor_pending';
           state.turn = other;
         }
@@ -617,6 +619,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
         }
         state.score[other] += envidoPts;
         state.envido.isResolved = true;
+        state.envido.currentCall = null;
         addLog(`${oName} suma ${envidoPts} punto(s) de Envido.`, 'score');
       }
 

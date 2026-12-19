@@ -228,5 +228,18 @@ describe('Flor Engine', () => {
     expect(state.envido.isResolved).toBe(true);
     expect(state.envido.currentCall).toBeNull();
     expect(state.flor.isResolved).toBe(true);
+
+    // Also when both players hold Flor (transitions to flor_pending)
+    const bothFlorDeck = () => [
+      createCard(7, 'espada'), createCard(5, 'oro'),
+      createCard(6, 'espada'), createCard(4, 'oro'),
+      createCard(5, 'espada'), createCard(1, 'oro')
+    ];
+    let sBoth = createInitialGameState({ maxScore: 30, withFlor: true }, bothFlorDeck);
+    sBoth = applyAction(sBoth, { type: 'CALL_ENVIDO', player: 'p1' });
+    sBoth = applyAction(sBoth, { type: 'CALL_FLOR', player: 'p2' });
+    expect(sBoth.phase).toBe('flor_pending');
+    expect(sBoth.envido.isResolved).toBe(true);
+    expect(sBoth.envido.currentCall).toBeNull();
   });
 });
