@@ -89,10 +89,11 @@ export function useGameEngine({
       return;
     }
 
-    ws.onopen = () => {
+    ws.onopen = async () => {
       setConnected(true);
       setMatchReward(null);
-      const deviceToken = profileService.getDeviceToken() || undefined;
+      const deviceToken = (await profileService.getOrCreateDeviceToken()) || undefined;
+      if (ws.readyState !== WebSocket.OPEN) return;
       if (isMatchmaking) {
         // Public Matchmaking Queue
         setIsSearchingMatch(true);

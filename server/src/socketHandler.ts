@@ -233,10 +233,7 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
           const now = Date.now();
           const mateCooldownUntil: number = (ws as any)._mateCooldownUntil || 0;
           if (now < mateCooldownUntil) {
-            roomManager.send(ws, {
-              type: 'ERROR',
-              payload: { message: 'Esperá un momento antes de cebar otro mate.' }
-            });
+            // Silently ignore rapid mate clicks so UI debounce mismatch never triggers a blocking alert
             return;
           }
           (ws as any)._mateCooldownUntil = now + 3000;

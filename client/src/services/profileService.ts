@@ -211,6 +211,10 @@ class ProfileClientService {
     return this.token;
   }
 
+  public async getOrCreateDeviceToken(): Promise<string | null> {
+    return this.ensureSession();
+  }
+
   public applyServerProfile(profile: PlayerProfile): void {
     this.setAndBroadcast(profile);
   }

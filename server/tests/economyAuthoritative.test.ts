@@ -279,44 +279,44 @@ describe('Server-authoritative economy (#11)', () => {
         { id: '1_espada', suit: 'espada', value: 1, rank: 14, envidoValue: 1 }
       ];
 
-      // Social events: CHAT_MESSAGE and DRINK_MATE
+      // Social events: CHAT_MESSAGE and DRINK_MATE (buffered until eligible match end)
       p1.emitClientMessage({ type: 'CHAT_MESSAGE', payload: { text: '¡Buen partido!' } });
-      expect(getMissionRow(s1.deviceToken, 'picardia_criolla').progress).toBe(1);
-
       p1.emitClientMessage({ type: 'DRINK_MATE' });
-      expect(getMissionRow(s1.deviceToken, 'cebate_otro').progress).toBe(1);
-
-      // Rapid duplicate DRINK_MATE within 3s must be rejected by cooldown
+      // Rapid duplicate DRINK_MATE within 3s must be silently ignored (no blocking ERROR alert, no extra event)
       p1.emitClientMessage({ type: 'DRINK_MATE' });
-      expect(p1.lastOf('ERROR')?.payload.message).toMatch(/mate|rápido|esperá/i);
-      expect(getMissionRow(s1.deviceToken, 'cebate_otro').progress).toBe(1);
+      expect(p1.lastOf('ERROR')).toBeUndefined();
+
+      // Not written to SQLite yet (prevents 0-0 quit mission farming)
+      expect(getMissionRow(s1.deviceToken, 'picardia_criolla').progress).toBe(0);
+      expect(getMissionRow(s1.deviceToken, 'cebate_otro').progress).toBe(0);
 
       // Falta Envido accepted by p2, won by p1 (33 vs 20)
       p1.emitClientMessage({ type: 'GAME_ACTION', payload: { action: { type: 'CALL_FALTA_ENVIDO', player: 'p1' } } });
       p2.emitClientMessage({ type: 'GAME_ACTION', payload: { action: { type: 'QUIERO', player: 'p2' } } });
-      expect(getMissionRow(s2.deviceToken, 'coraje_criollo').completed).toBe(1);
-      expect(getMissionRow(s1.deviceToken, 'tanto_bravo').completed).toBe(1);
 
-      // Play covered card in 1st Baza (envido resolved, no flor), p2 plays lower? Make p1 win 2nd baza & hand with a covered card!
-      // Instead: p1 plays 7_espada face up, p2 plays 5_oro -> p1 wins 1st baza
-      // p1 plays 4_basto COVERED, p2 plays 1_espada -> p2 wins 2nd baza
-      // p1 plays 6_espada, p2 plays 4_copa -> p1 wins 3rd baza and hand (with a covered card played!)
+      // Truco -> Retruco -> Quiero
       p1.emitClientMessage({ type: 'GAME_ACTION', payload: { action: { type: 'CALL_TRUCO', player: 'p1' } } });
       p2.emitClientMessage({ type: 'GAME_ACTION', payload: { action: { type: 'CALL_RETRUCO', player: 'p2' } } });
-      expect(getMissionRow(s2.deviceToken, 'retruco_al_pecho').completed).toBe(1);
-      // Accept retruco? No, p1 plays on: QUIERO on retruco -> p2 plays? No, p1 called truco, p2 called retruco -> p1 accepts!
       p1.emitClientMessage({ type: 'GAME_ACTION', payload: { action: { type: 'QUIERO', player: 'p1' } } });
 
-      // Trick 1 (turn is p1)
+      // Baza 1 (turn is p1)
       p1.emitClientMessage({ type: 'GAME_ACTION', payload: { action: { type: 'PLAY_CARD', player: 'p1', card: room.gameState!.hands.p1[0] } } }); // 7_espada
       p2.emitClientMessage({ type: 'GAME_ACTION', payload: { action: { type: 'PLAY_CARD', player: 'p2', card: room.gameState!.hands.p2[0] } } }); // 5_oro
-      // Trick 2 (leader p1)
+      // Baza 2 (leader p1)
       p1.emitClientMessage({ type: 'GAME_ACTION', payload: { action: { type: 'PLAY_CARD', player: 'p1', card: room.gameState!.hands.p1[1], isCovered: true } } }); // 4_basto tapada
       p2.emitClientMessage({ type: 'GAME_ACTION', payload: { action: { type: 'PLAY_CARD', player: 'p2', card: room.gameState!.hands.p2[1] } } }); // 1_espada
-      // Trick 3 (leader p2 -> p2 plays 4_copa, p1 plays 6_espada)
+      // Baza 3 (leader p2 -> p2 plays 4_copa, p1 plays 6_espada)
       p2.emitClientMessage({ type: 'GAME_ACTION', payload: { action: { type: 'PLAY_CARD', player: 'p2', card: room.gameState!.hands.p2[0] } } }); // 4_copa
       p1.emitClientMessage({ type: 'GAME_ACTION', payload: { action: { type: 'PLAY_CARD', player: 'p1', card: room.gameState!.hands.p1[0] } } }); // 6_espada
 
+      // Conclude eligible match (score >= 5) -> commits all buffered gameplay & social events
+      p2.emitClientMessage({ type: 'LEAVE_ROOM' });
+
+      expect(getMissionRow(s1.deviceToken, 'picardia_criolla').progress).toBe(1);
+      expect(getMissionRow(s1.deviceToken, 'cebate_otro').progress).toBe(1);
+      expect(getMissionRow(s2.deviceToken, 'coraje_criollo').completed).toBe(1);
+      expect(getMissionRow(s1.deviceToken, 'tanto_bravo').completed).toBe(1);
+      expect(getMissionRow(s2.deviceToken, 'retruco_al_pecho').completed).toBe(1);
       expect(getMissionRow(s1.deviceToken, 'envido_primero').completed).toBe(1);
       expect(getMissionRow(s1.deviceToken, 'arte_del_engano').completed).toBe(1);
     });
@@ -358,12 +358,16 @@ describe('Server-authoritative economy (#11)', () => {
       expect(getMissionRow(s1.deviceToken, 'encuentro_pulperia').progress).toBe(0);
     });
 
-    it('awards zero coins/missions on early forfeit (< 5 points) and tolerates missing/invalid deviceToken', () => {
+    it('awards zero coins and zero mission progress (including mid-match social events) on early forfeit (< 5 points) and tolerates missing/invalid deviceToken', () => {
       const s1 = ProfileService.createSession('Ana');
       seedMission(s1.deviceToken, 'encuentro_pulperia');
+      seedMission(s1.deviceToken, 'cebate_otro');
+      seedMission(s1.deviceToken, 'picardia_criolla');
 
       // Early forfeit with invalid token for p2
       const { room, p1, p2 } = startPublicMatch(s1.deviceToken, 'nonexistent_token_xyz', { maxScore: 15, withFlor: false });
+      p1.emitClientMessage({ type: 'DRINK_MATE' });
+      p1.emitClientMessage({ type: 'CHAT_MESSAGE', payload: { text: 'Hola!' } });
       room.gameState!.score = { p1: 2, p2: 1 }; // total = 3 < 5
       p2.emitClientMessage({ type: 'LEAVE_ROOM' });
 
@@ -372,6 +376,8 @@ describe('Server-authoritative economy (#11)', () => {
       expect(reward.payload.reason).toBe('early_forfeit');
       expect(ProfileService.getProfile(s1.deviceToken).coins).toBe(5);
       expect(getMissionRow(s1.deviceToken, 'encuentro_pulperia').progress).toBe(0);
+      expect(getMissionRow(s1.deviceToken, 'cebate_otro').progress).toBe(0);
+      expect(getMissionRow(s1.deviceToken, 'picardia_criolla').progress).toBe(0);
       expect(ProfileService.hasPlayer('nonexistent_token_xyz')).toBe(false);
     });
   });

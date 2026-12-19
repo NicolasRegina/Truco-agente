@@ -23,6 +23,7 @@ export interface PlayerSession {
   name: string;
   token: string;
   deviceToken?: string;
+  pendingEvents: string[];
   socket?: WebSocket;
   connected: boolean;
   disconnectTimeout?: NodeJS.Timeout;
@@ -188,6 +189,7 @@ export class RoomManager {
         name: (p1Name || 'Jugador 1').slice(0, 20),
         token,
         deviceToken,
+        pendingEvents: [],
         socket,
         connected: true
       },
@@ -218,6 +220,7 @@ export class RoomManager {
         name: (p2Name || 'Jugador 2').slice(0, 20),
         token,
         deviceToken,
+        pendingEvents: [],
         socket,
         connected: true
       };
@@ -467,15 +470,10 @@ export class RoomManager {
   private creditPublicEvent(room: GameRoom, playerId: PlayerId, eventKey: string): void {
     if (room.config.isPrivate || !room.gameState) return;
     const player = playerId === 'p1' ? room.p1 : room.p2;
-    if (!player?.deviceToken || !ProfileService.hasPlayer(player.deviceToken)) return;
+    if (!player?.deviceToken) return;
 
-    const res = ProfileService.recordEvent(player.deviceToken, eventKey);
-    if (res.progressed && player.socket && player.connected) {
-      this.send(player.socket, {
-        type: 'PROFILE_UPDATED',
-        payload: { profile: res.profile }
-      });
-    }
+    // Buffer events until match completion so early forfeits (< 5 pts) award zero coins and zero mission progress
+    player.pendingEvents.push(eventKey);
   }
 
   public recordSocialEvent(room: GameRoom, playerId: PlayerId, eventKey: 'send_emote' | 'drink_mate'): void {
@@ -490,7 +488,8 @@ export class RoomManager {
     const isPrivate = Boolean(room.config.isPrivate);
     const isForfeit = Boolean(room.gameState.forfeitWinner);
     const totalPointsScored = (room.gameState.score.p1 || 0) + (room.gameState.score.p2 || 0);
-    const matchEndEvents = !isPrivate
+    const isEligible = !isPrivate && (!isForfeit || totalPointsScored >= 5);
+    const matchEndEvents = isEligible
       ? [
           'hard_or_online_match',
           ...(room.config.maxScore === 15 || room.config.withFlor ? ['custom_game'] : [])
@@ -500,7 +499,10 @@ export class RoomManager {
     for (const session of [room.p1, room.p2]) {
       if (!session?.deviceToken || !ProfileService.hasPlayer(session.deviceToken)) continue;
       const won = room.gameState.matchWinner === session.id;
-      const res = ProfileService.recordMatchResult(session.deviceToken, won, matchEndEvents, {
+      const events = isEligible ? [...session.pendingEvents, ...matchEndEvents] : [];
+      session.pendingEvents = [];
+
+      const res = ProfileService.recordMatchResult(session.deviceToken, won, events, {
         isPrivateRoom: isPrivate,
         isForfeit,
         totalPointsScored
@@ -515,10 +517,12 @@ export class RoomManager {
             profile: res.profile
           }
         });
-        this.send(session.socket, {
-          type: 'PROFILE_UPDATED',
-          payload: { profile: res.profile }
-        });
+        if (isEligible) {
+          this.send(session.socket, {
+            type: 'PROFILE_UPDATED',
+            payload: { profile: res.profile }
+          });
+        }
       }
     }
   }
