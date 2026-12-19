@@ -11,12 +11,11 @@ export function hasFlor(cards: Card[]): boolean {
 
 export function calculateFlorValue(cards: Card[]): number {
   if (!hasFlor(cards)) return 0;
-  // Official Argentine Truco rule:
-  // "Los puntos de la Flor se cuentan de la misma manera que los tantos del Envido, sumando el valor de las dos cartas más altas."
-  const values = cards
-    .map(c => (typeof c.envidoValue === 'number' ? c.envidoValue : (c.value >= 10 ? 0 : c.value)))
-    .sort((a, b) => b - a);
-  return 20 + values[0] + values[1];
+  // Canonical Argentine Truco rule: 20 + the envido value of all 3 cards (max 38).
+  const values = cards.map(c =>
+    typeof c.envidoValue === 'number' ? c.envidoValue : c.value >= 10 ? 0 : c.value
+  );
+  return 20 + values[0] + values[1] + values[2];
 }
 
 export interface FlorBetOutcome {
@@ -30,21 +29,24 @@ export function getFlorStakes(
   maxScore: 15 | 30
 ): FlorBetOutcome {
   if (history.length === 0) {
-    return { acceptedPoints: 3, declinedPoints: 0 };
+    return { acceptedPoints: 3, declinedPoints: 3 };
   }
 
   const lastCall = history[history.length - 1];
   const restoPoints = calculateFaltaEnvidoPoints(score, maxScore);
 
   if (lastCall === 'contraflor_al_resto') {
-    return { acceptedPoints: restoPoints, declinedPoints: 4 };
+    return {
+      acceptedPoints: restoPoints,
+      declinedPoints: history.includes('contraflor') ? 6 : 4
+    };
   }
 
   if (lastCall === 'contraflor') {
-    return { acceptedPoints: 6, declinedPoints: 3 };
+    return { acceptedPoints: 6, declinedPoints: 4 };
   }
 
-  return { acceptedPoints: 3, declinedPoints: 0 };
+  return { acceptedPoints: 4, declinedPoints: 3 };
 }
 
 export function compareFlor(

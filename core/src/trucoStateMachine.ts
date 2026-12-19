@@ -230,12 +230,20 @@ export function getAvailableActions(state: GameState, player: PlayerId): ActionT
     if (state.truco.pendingLevel === 'truco') {
       actions.push('CALL_RETRUCO');
 
-      // "El envido está primero": if Truco was called in 1st trick before envido resolved
+      // "El envido está primero" / "La flor está primero": if Truco was called in 1st trick before resolved
       const isFirstTrick = state.currentTrickIndex === 0;
-      if (isFirstTrick && !state.envido.isResolved && state.playedCards[player].length === 0) {
-        actions.push('CALL_ENVIDO');
-        actions.push('CALL_REAL_ENVIDO');
-        actions.push('CALL_FALTA_ENVIDO');
+      if (isFirstTrick && state.playedCards[player].length === 0) {
+        if (!state.envido.isResolved) {
+          actions.push('CALL_ENVIDO');
+          actions.push('CALL_REAL_ENVIDO');
+          actions.push('CALL_FALTA_ENVIDO');
+        }
+        if (state.config.withFlor && !state.flor.isResolved) {
+          const allPlayerCards = state.hands[player].concat(state.playedCards[player]);
+          if (hasFlor(allPlayerCards)) {
+            actions.push('CALL_FLOR');
+          }
+        }
       }
     } else if (state.truco.pendingLevel === 'retruco') {
       actions.push('CALL_VALE_CUATRO');
@@ -259,6 +267,16 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
 
   const addLog = (text: string, type: HandLogEntry['type'] = 'info') => {
     state.logs.push({ text, player, type });
+  };
+
+  const resumeAfterChant = () => {
+    if (state.truco.pendingLevel) {
+      state.phase = 'truco_pending';
+      state.turn = state.truco.challengedPlayer!;
+    } else {
+      state.phase = 'waiting_action';
+      state.turn = getNextTrickTurn(state);
+    }
   };
 
   const checkMatchWinner = () => {
@@ -334,11 +352,14 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
         if (!hasFlor(otherAllCards)) {
           state.score[player] += 3;
           state.flor.isResolved = true;
+          state.flor.winner = player;
+          state.flor.pointsAwarded = 3;
+          state.flor.currentCall = null;
           state.envido.isResolved = true; // Flor cancels envido
           addLog(`${pName} suma 3 puntos de Flor.`, 'score');
-          state.phase = 'waiting_action';
-          state.turn = getNextTrickTurn(state);
-          checkMatchWinner();
+          if (!checkMatchWinner()) {
+            resumeAfterChant();
+          }
         } else {
           // Other player also has flor, wait for their call
           state.phase = 'flor_pending';
@@ -413,14 +434,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
         );
 
         if (!checkMatchWinner()) {
-          // Resume flow: if truco was pending before envido, return to truco response; else waiting_action
-          if (state.truco.pendingLevel) {
-            state.phase = 'truco_pending';
-            state.turn = state.truco.challengedPlayer!;
-          } else {
-            state.phase = 'waiting_action';
-            state.turn = getNextTrickTurn(state);
-          }
+          resumeAfterChant();
         }
       } else if (state.phase === 'flor_pending') {
         const stakes = getFlorStakes(state.flor.history, state.score, state.config.maxScore);
@@ -432,14 +446,14 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
         state.flor.isResolved = true;
         state.flor.winner = res.winner;
         state.flor.pointsAwarded = stakes.acceptedPoints;
+        state.flor.currentCall = null;
         state.envido.isResolved = true;
 
         const wName = res.winner === 'p1' ? (state.config.p1Name || 'Jugador 1') : (state.config.p2Name || 'Jugador 2');
         addLog(`Flor: ${wName} gana con ${res.winner === 'p1' ? res.p1Points : res.p2Points} (+${stakes.acceptedPoints} pts).`, 'score');
 
         if (!checkMatchWinner()) {
-          state.phase = 'waiting_action';
-          state.turn = getNextTrickTurn(state);
+          resumeAfterChant();
         }
       } else if (state.phase === 'truco_pending') {
         state.truco.currentLevel = state.truco.pendingLevel!;
@@ -472,26 +486,22 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
         addLog(`${oName} suma ${stakes.declinedPoints} punto(s) de Envido no querido.`, 'score');
 
         if (!checkMatchWinner()) {
-          if (state.truco.pendingLevel) {
-            state.phase = 'truco_pending';
-            state.turn = state.truco.challengedPlayer!;
-          } else {
-            state.phase = 'waiting_action';
-            state.turn = getNextTrickTurn(state);
-          }
+          resumeAfterChant();
         }
       } else if (state.phase === 'flor_pending') {
         const stakes = getFlorStakes(state.flor.history, state.score, state.config.maxScore);
         const winner = other;
         state.score[winner] += stakes.declinedPoints;
         state.flor.isResolved = true;
+        state.flor.winner = winner;
+        state.flor.pointsAwarded = stakes.declinedPoints;
+        state.flor.currentCall = null;
         state.envido.isResolved = true;
 
         addLog(`${oName} suma ${stakes.declinedPoints} punto(s) de Flor no querida.`, 'score');
 
         if (!checkMatchWinner()) {
-          state.phase = 'waiting_action';
-          state.turn = getNextTrickTurn(state);
+          resumeAfterChant();
         }
       } else if (state.phase === 'truco_pending') {
         // Declining Truco gives points of previous level (or 1 for truco, 2 for retruco, 3 for vale 4)
@@ -597,8 +607,17 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
     case 'IRSE_AL_MAZO': {
       addLog(`${pName} se va al mazo.`, 'canto');
 
-      // Envido points if not resolved yet and folded in first hand or during challenge
-      if (!state.envido.isResolved && state.currentTrickIndex === 0) {
+      if (state.phase === 'flor_pending') {
+        const florStakes = getFlorStakes(state.flor.history, state.score, state.config.maxScore);
+        state.score[other] += florStakes.declinedPoints;
+        state.flor.isResolved = true;
+        state.flor.winner = other;
+        state.flor.pointsAwarded = florStakes.declinedPoints;
+        state.flor.currentCall = null;
+        state.envido.isResolved = true; // Flor cancels envido; zero Envido points awarded
+        addLog(`${oName} suma ${florStakes.declinedPoints} punto(s) de Flor.`, 'score');
+      } else if (!state.envido.isResolved && state.currentTrickIndex === 0) {
+        // Envido points if not resolved yet and folded in first hand or during challenge
         let envidoPts = 1;
         if (state.phase === 'envido_pending' && state.envido.history.length > 0) {
           const stakes = getEnvidoStakes(state.envido.history, state.score, state.config.maxScore);
@@ -615,8 +634,8 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
       if (state.truco.currentLevel === 'retruco') trucoPoints = 3;
       if (state.truco.currentLevel === 'vale_cuatro') trucoPoints = 4;
 
-      // If folded during a challenge, award the previous level (or 1)
-      if (state.phase === 'truco_pending') {
+      // If folded during a Truco challenge (or a Flor challenge pausing Truco), award the previous level
+      if (state.phase === 'truco_pending' || (state.phase === 'flor_pending' && state.truco.pendingLevel)) {
         if (state.truco.pendingLevel === 'truco') trucoPoints = 1;
         else if (state.truco.pendingLevel === 'retruco') trucoPoints = 2;
         else if (state.truco.pendingLevel === 'vale_cuatro') trucoPoints = 3;
