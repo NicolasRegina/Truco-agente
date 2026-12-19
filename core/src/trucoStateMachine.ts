@@ -84,6 +84,38 @@ export function getOtherPlayer(player: PlayerId): PlayerId {
   return player === 'p1' ? 'p2' : 'p1';
 }
 
+export function canPlayCovered(state: GameState, _player: PlayerId): boolean {
+  if (state.currentTrickIndex > 0) {
+    return true;
+  }
+  return state.envido.isResolved && (!state.config.withFlor || state.flor.isResolved);
+}
+
+export function isValidAction(state: GameState, action: GameAction): boolean {
+  if (state.phase === 'hand_ended' || state.phase === 'match_ended') {
+    return false;
+  }
+  if (action.player !== state.turn) {
+    return false;
+  }
+  const available = getAvailableActions(state, action.player);
+  if (!available.includes(action.type)) {
+    return false;
+  }
+  if (action.type === 'PLAY_CARD') {
+    if (!action.card) {
+      return false;
+    }
+    if (!state.hands[action.player].some(c => c.id === action.card!.id)) {
+      return false;
+    }
+    if (action.isCovered && !canPlayCovered(state, action.player)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function getAvailableActions(state: GameState, player: PlayerId): ActionType[] {
   if (state.phase === 'hand_ended' || state.phase === 'match_ended') {
     return [];
@@ -197,6 +229,9 @@ export function getAvailableActions(state: GameState, player: PlayerId): ActionT
 }
 
 export function applyAction(currentState: GameState, action: GameAction): GameState {
+  if (!isValidAction(currentState, action)) {
+    return currentState;
+  }
   const state: GameState = JSON.parse(JSON.stringify(currentState));
   const player = action.player;
   const other = getOtherPlayer(player);
@@ -312,6 +347,12 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
           ? 'retruco'
           : 'vale_cuatro';
 
+      if (state.phase === 'truco_pending' && state.truco.pendingLevel) {
+        state.truco.currentLevel = state.truco.pendingLevel;
+        state.truco.lastAcceptedBy = player;
+        state.envido.isResolved = true;
+      }
+
       state.truco.pendingLevel = level;
       state.truco.caller = player;
       state.truco.challengedPlayer = other;
@@ -390,6 +431,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
         state.truco.lastAcceptedBy = player;
         state.truco.pendingLevel = null;
         state.truco.challengedPlayer = null;
+        state.envido.isResolved = true;
         state.phase = 'waiting_action';
 
         // Turn returns to the player whose turn it was to play card (or caller if responding)
@@ -463,9 +505,9 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
     // PLAY CARD
     // ----------------------------------------------------
     case 'PLAY_CARD': {
-      if (!action.card) throw new Error('Card is required for PLAY_CARD action');
+      if (!action.card) return currentState;
       const cardIndex = state.hands[player].findIndex(c => c.id === action.card!.id);
-      if (cardIndex === -1) throw new Error('Player does not possess this card');
+      if (cardIndex === -1) return currentState;
 
       // Remove card from hand and add to played cards & trick
       const rawCard = state.hands[player].splice(cardIndex, 1)[0];
@@ -580,6 +622,12 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
       checkMatchWinner();
       break;
     }
+
+    default: {
+      const _exhaustive: never = action.type;
+      void _exhaustive;
+      return currentState;
+    }
   }
 
   return state;
@@ -643,6 +691,9 @@ export function startNextHand(currentState: GameState, deckProvider?: () => Card
 
   const state: GameState = {
     ...currentState,
+    config: { ...currentState.config },
+    score: { ...currentState.score },
+    logs: [...currentState.logs],
     handNumber: currentState.handNumber + 1,
     dealer: nextDealer,
     mano: nextMano,

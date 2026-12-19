@@ -84,28 +84,25 @@ describe('Truco Argentino Edge Cases & Rules Audit', () => {
     state2 = applyAction(state2, { type: 'IRSE_AL_MAZO', player: 'p2' });
     expect(state2.score.p1).toBe(2); // 1 pt envido (unresolved trick 1) + 1 pt truco fold
 
-    // 3. Fold during Retruco challenge in Trick 1 (before envido) -> 1 pt envido + 2 pts truco = 3 pts
+    // 3. Direct escalation Truco -> Retruco in Trick 1 (closes envido), then P1 folds -> 2 pts truco (no phantom envido)
     let state3 = createInitialGameState({ maxScore: 30, withFlor: false });
     state3 = applyAction(state3, { type: 'CALL_TRUCO', player: 'p1' });
-    state3 = applyAction(state3, { type: 'QUIERO', player: 'p2' });
     state3 = applyAction(state3, { type: 'CALL_RETRUCO', player: 'p2' });
     state3 = applyAction(state3, { type: 'IRSE_AL_MAZO', player: 'p1' });
-    expect(state3.score.p2).toBe(3); // 1 pt envido + 2 pts truco
+    expect(state3.score.p2).toBe(2);
 
     // 4. Fold during Retruco challenge in Trick 2 (after trick 1 played, envido closed) -> 2 pts
     let state4 = createInitialGameState({ maxScore: 30, withFlor: false });
     // Play trick 1
     state4 = applyAction(state4, { type: 'PLAY_CARD', player: 'p1', card: state4.hands.p1[0] });
     state4 = applyAction(state4, { type: 'PLAY_CARD', player: 'p2', card: state4.hands.p2[0] });
-    // In trick 2, Truco -> Retruco -> Fold
-    state4 = applyAction(state4, { type: 'CALL_TRUCO', player: state4.turn });
-    const opp = state4.turn;
-    state4 = applyAction(state4, { type: 'QUIERO', player: opp });
-    state4 = applyAction(state4, { type: 'CALL_RETRUCO', player: opp });
-    const foldingPlayer = state4.turn;
-    const winningPlayer = opp;
-    state4 = applyAction(state4, { type: 'IRSE_AL_MAZO', player: foldingPlayer });
-    expect(state4.score[winningPlayer]).toBe(2); // Exactly 2 pts (no envido in trick 2)
+    // In trick 2, caller calls Truco -> responder raises Retruco -> caller folds
+    const caller = state4.turn;
+    state4 = applyAction(state4, { type: 'CALL_TRUCO', player: caller });
+    const raiser = state4.turn;
+    state4 = applyAction(state4, { type: 'CALL_RETRUCO', player: raiser });
+    state4 = applyAction(state4, { type: 'IRSE_AL_MAZO', player: caller });
+    expect(state4.score[raiser]).toBe(2); // Exactly 2 pts (no envido in trick 2)
   });
 
   it('accurately computes Falta Envido across all match scores and stages', () => {
