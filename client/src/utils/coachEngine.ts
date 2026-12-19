@@ -162,7 +162,7 @@ export function getCoachAdvice(state: GameState, player: PlayerId): CoachAdvice 
     const opponentCard = currentTrick?.cards.find(c => c.player !== player)?.card;
 
     // Sort player's cards from lowest to highest rank
-    const sortedCards = [...hand].sort((a, b) => a.rank - b.rank);
+    const sortedCards = hand.toSorted((a, b) => a.rank - b.rank);
 
     const formatCardLabel = (c: Card) => {
       const suitName = c.suit.charAt(0).toUpperCase() + c.suit.slice(1);

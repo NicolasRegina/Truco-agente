@@ -65,7 +65,7 @@ class SoundController {
           return score;
         };
 
-        const sortedVoices = [...spanishVoices].sort((a, b) => getVoiceScore(b) - getVoiceScore(a));
+        const sortedVoices = spanishVoices.toSorted((a, b) => getVoiceScore(b) - getVoiceScore(a));
         this.selectedVoice = sortedVoices[0] || null;
       };
 

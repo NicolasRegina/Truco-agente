@@ -219,6 +219,9 @@ export const CardBackPreview: React.FC<{ cardId: string; className?: string }> =
       <img
         src={src}
         alt="Dorso de carta"
+        width={56}
+        height={80}
+        decoding="async"
         className="w-full h-full object-cover card-img-crisp pointer-events-none select-none transition-transform duration-300 hover:scale-105"
         onError={(e) => {
           (e.target as HTMLImageElement).src = '/themes/gaucho/card_back.jpg';

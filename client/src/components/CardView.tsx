@@ -74,6 +74,9 @@ export const CardView: React.FC<CardViewProps> = ({
             (e.target as HTMLImageElement).src = '/card_backs/card_clasico.jpg';
           }}
           alt="Dorso de Carta"
+          width={96}
+          height={144}
+          decoding="async"
           style={{ transform: 'scale(1.04)' }}
           className="w-full h-full object-cover card-img-crisp pointer-events-none select-none"
         />
@@ -118,6 +121,8 @@ export const CardView: React.FC<CardViewProps> = ({
         <img
           src={imagePath}
           alt={`${card.value} de ${card.suit}`}
+          width={96}
+          height={144}
           loading="eager"
           decoding="async"
           style={{ transform: 'scale(1.08)' }}

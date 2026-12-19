@@ -379,7 +379,11 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
                         maxLength={15}
                         autoFocus
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter') handleSaveName();
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                            handleSaveName();
+                          }
                           if (e.key === 'Escape') setEditingName(false);
                         }}
                         className="bg-black/90 border border-amber-500 rounded-xl px-3 py-1 text-sm font-black text-amber-200 focus:outline-none ring-2 ring-amber-400 w-44 sm:w-52"

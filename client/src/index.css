@@ -45,7 +45,6 @@ img {
 .card-img-crisp {
   image-rendering: -webkit-optimize-contrast;
   image-rendering: high-quality;
-  will-change: transform;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
 }
@@ -123,12 +122,17 @@ img {
 /* Coach Highlight */
 .coach-highlight {
   box-shadow: 0 0 24px rgba(245, 158, 11, 1), 0 0 8px rgba(255, 255, 255, 0.9);
-  animation: coachPulse 1.4s ease-in-out infinite alternate;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .coach-highlight {
+    animation: coachPulse 1.4s ease-in-out infinite alternate;
+  }
 }
 
 @keyframes coachPulse {
-  0% { transform: scale(1); filter: brightness(1); }
-  100% { transform: scale(1.05); filter: brightness(1.2); }
+  0% { transform: scale(1); opacity: 0.92; }
+  100% { transform: scale(1.05); opacity: 1; }
 }
 
 /* Animations */
@@ -143,8 +147,10 @@ img {
   }
 }
 
-.animate-deal {
-  animation: dealIn 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+@media (prefers-reduced-motion: no-preference) {
+  .animate-deal {
+    animation: dealIn 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+  }
 }
 
 @keyframes popSpeech {
@@ -153,23 +159,32 @@ img {
   100% { transform: scale(1); opacity: 1; }
 }
 
-.animate-speech {
-  animation: popSpeech 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+@media (prefers-reduced-motion: no-preference) {
+  .animate-speech {
+    animation: popSpeech 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+  }
 }
 
 @keyframes recommendGlow {
   0%, 100% {
-    box-shadow: 0 0 10px rgba(245, 158, 11, 0.6), inset 0 0 4px rgba(255, 255, 255, 0.2);
-    border-color: rgba(251, 191, 36, 0.8);
+    transform: scale(1);
+    opacity: 0.9;
   }
   50% {
-    box-shadow: 0 0 22px rgba(245, 158, 11, 0.95), 0 0 6px rgba(251, 191, 36, 0.8), inset 0 0 8px rgba(255, 255, 255, 0.4);
-    border-color: rgba(254, 240, 138, 1);
+    transform: scale(1.03);
+    opacity: 1;
   }
 }
 
 .recommend-glow {
-  animation: recommendGlow 1.8s ease-in-out infinite;
+  box-shadow: 0 0 18px rgba(245, 158, 11, 0.85), inset 0 0 6px rgba(255, 255, 255, 0.3);
+  border-color: rgba(251, 191, 36, 0.95);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .recommend-glow {
+    animation: recommendGlow 1.8s ease-in-out infinite;
+  }
 }
 
 /* DESIGN.md Components & Accessibility */
@@ -180,11 +195,11 @@ img {
   font-weight: 800;
   border-radius: 8px;
   box-shadow: 0 4px 14px rgba(245, 158, 11, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.4);
-  transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 0.15s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.15s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.15s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.15s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .btn-truco-primary:hover {
-  filter: brightness(1.1);
+  opacity: 0.94;
   transform: translateY(-1px);
   box-shadow: 0 6px 18px rgba(245, 158, 11, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.5);
 }
@@ -202,7 +217,7 @@ img {
   border: 1px solid rgba(45, 106, 79, 0.7);
   border-radius: 8px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
-  transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 0.15s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.15s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.15s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.15s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .btn-truco-canto:hover {
@@ -219,10 +234,10 @@ img {
   border-radius: 8px;
   border: 1px solid rgba(239, 68, 68, 0.4);
   box-shadow: 0 4px 12px rgba(185, 28, 28, 0.35);
-  transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 0.15s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.15s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.15s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.15s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .btn-truco-fold:hover {
-  filter: brightness(1.1);
+  opacity: 0.94;
   transform: translateY(-1px);
 }

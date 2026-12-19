@@ -239,16 +239,14 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
     setCoveredMode(false);
   };
 
-  const lastOpponentAction = state.logs
-    .slice()
-    .reverse()
-    .find((log: HandLogEntry) => log.player === opponentId);
+  const lastOpponentAction = state.logs.findLast(
+    (log: HandLogEntry) => log.player === opponentId
+  );
   const oppSpeech = lastOpponentAction ? lastOpponentAction.text : null;
 
-  const lastMyAction = state.logs
-    .slice()
-    .reverse()
-    .find((log: HandLogEntry) => log.player === myPlayerId);
+  const lastMyAction = state.logs.findLast(
+    (log: HandLogEntry) => log.player === myPlayerId
+  );
   const mySpeech = lastMyAction ? lastMyAction.text : null;
 
   return (

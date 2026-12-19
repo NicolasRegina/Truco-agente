@@ -8,7 +8,7 @@
     "client"
   ],
   "scripts": {
-    "test": "npm run test --workspace=core && npm run test --workspace=server",
+    "test": "npm run test --workspace=core && npm run test --workspace=server && npm run test --workspace=client",
     "build": "npm run build --workspaces",
     "build:server": "npm run build --workspace=@truco/core && npm run build --workspace=@truco/server",
     "start": "tsx server/src/server.ts",
