@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getDb, withImmediateTransaction } from './db';
 import { getDailyMissionsForDate, MISSIONS_POOL, MissionDefinition } from './missionsPool';
 import {
+  generateDeviceToken,
   generateProfileSyncCode,
   generateEphemeralSyncCode as createEphemeralSyncCode
 } from './cryptoTokens';
@@ -202,6 +203,25 @@ export function getTodayDateString(): string {
 }
 
 export class ProfileService {
+  public static hasPlayer(deviceToken: string): boolean {
+    if (!deviceToken) return false;
+    return Boolean(getDb().prepare('SELECT 1 FROM players WHERE device_token = ?').get(deviceToken));
+  }
+
+  public static createSession(playerName?: string): { deviceToken: string; profile: PlayerProfileDTO } {
+    return withImmediateTransaction((db) => {
+      let deviceToken = generateDeviceToken();
+      while (db.prepare('SELECT 1 FROM players WHERE device_token = ?').get(deviceToken)) {
+        deviceToken = generateDeviceToken();
+      }
+      this.ensurePlayer(deviceToken, playerName);
+      return {
+        deviceToken,
+        profile: this.getProfile(deviceToken)
+      };
+    });
+  }
+
   public static ensurePlayer(deviceToken: string, playerName?: string): any {
     return withImmediateTransaction((db) => {
       const today = getTodayDateString();
@@ -843,40 +863,65 @@ export class ProfileService {
     });
   }
 
-  public static checkSyncStatus(deviceToken: string, code: string): { status: string; targetName?: string; expiresAt?: number; profile?: PlayerProfileDTO } {
+  public static checkSyncStatus(
+    deviceToken: string,
+    code: string
+  ): { authorized: boolean; status: string; targetName?: string; expiresAt?: number; profile?: PlayerProfileDTO; error?: string } {
     const cleanCode = code.trim().toUpperCase();
     const now = Date.now();
 
     return withImmediateTransaction((db) => {
       const tokenRecord = db.prepare('SELECT * FROM sync_tokens WHERE code = ?').get(cleanCode) as any;
       if (!tokenRecord) {
-        return { status: 'expired' };
+        return { authorized: true, status: 'expired' };
+      }
+
+      if (tokenRecord.source_device_token !== deviceToken && tokenRecord.target_device_token !== deviceToken) {
+        return {
+          authorized: false,
+          status: 'forbidden',
+          error: 'No autorizado para consultar este código'
+        };
       }
 
       if (now > tokenRecord.expires_at) {
         db.prepare('DELETE FROM sync_tokens WHERE code = ?').run(cleanCode);
-        return { status: 'expired' };
+        return { authorized: true, status: 'expired' };
       }
 
-      let targetName = undefined;
+      let targetName: string | undefined = undefined;
       if (tokenRecord.target_device_token) {
         const targetPlayer = db.prepare('SELECT player_name FROM players WHERE device_token = ?').get(tokenRecord.target_device_token) as any;
         targetName = targetPlayer?.player_name || 'Nuevo Dispositivo';
       }
 
-      // If target device checks and status is approved, return updated profile and delete consumed token
-      if (tokenRecord.target_device_token === deviceToken && (tokenRecord.status === 'approved_mirror' || tokenRecord.status === 'approved_transfer')) {
-        const updatedProfile = this.getProfile(deviceToken);
-        // Consume token immediately
-        db.prepare('DELETE FROM sync_tokens WHERE code = ?').run(cleanCode);
+      // If target device checks and status is approved, consume token atomically and return updated profile
+      if (
+        tokenRecord.target_device_token === deviceToken &&
+        (tokenRecord.status === 'approved_mirror' || tokenRecord.status === 'approved_transfer')
+      ) {
+        const delRes = db.prepare(
+          `DELETE FROM sync_tokens WHERE code = ? AND status IN ('approved_mirror', 'approved_transfer')`
+        ).run(cleanCode);
+        if (Number(delRes.changes) !== 1) {
+          return { authorized: true, status: 'expired' };
+        }
         return {
+          authorized: true,
           status: tokenRecord.status,
           expiresAt: tokenRecord.expires_at,
-          profile: updatedProfile
+          profile: this.getProfile(deviceToken)
         };
       }
 
+      // Consume rejected token once target reads it
+      if (tokenRecord.target_device_token === deviceToken && tokenRecord.status === 'rejected') {
+        db.prepare(`DELETE FROM sync_tokens WHERE code = ? AND status = 'rejected'`).run(cleanCode);
+        return { authorized: true, status: 'rejected' };
+      }
+
       return {
+        authorized: true,
         status: tokenRecord.status,
         targetName,
         expiresAt: tokenRecord.expires_at
@@ -908,57 +953,52 @@ export class ProfileService {
         return { success: false, error: 'Perfil de origen no encontrado' };
       }
 
+      const nextStatus =
+        action === 'reject'
+          ? 'rejected'
+          : action === 'mirror'
+          ? 'approved_mirror'
+          : action === 'transfer'
+          ? 'approved_transfer'
+          : null;
+
+      if (!nextStatus) {
+        return { success: false, error: 'Acción no válida' };
+      }
+
+      const claimRes = db.prepare(
+        `UPDATE sync_tokens SET status = ? WHERE code = ? AND source_device_token = ? AND status = 'requested'`
+      ).run(nextStatus, cleanCode, sourceDeviceToken);
+
+      if (Number(claimRes.changes) !== 1) {
+        return { success: false, error: 'Este código ya fue resuelto' };
+      }
+
       if (action === 'reject') {
-        db.prepare(`UPDATE sync_tokens SET status = 'rejected' WHERE code = ?`).run(cleanCode);
         return {
           success: true,
           profile: this.getProfile(sourceDeviceToken)
         };
       }
 
-      if (action === 'mirror') {
-        // Both devices share the same profile data
-        db.prepare(`
-          UPDATE players
-          SET coins = ?, equipped_title = ?, equipped_border = ?, equipped_mate = ?, equipped_card_back = ?, unlocked_items = ?, updated_at = ?
-          WHERE device_token = ?
-        `).run(
-          sourcePlayer.coins,
-          sourcePlayer.equipped_title,
-          sourcePlayer.equipped_border,
-          sourcePlayer.equipped_mate,
-          sourcePlayer.equipped_card_back,
-          sourcePlayer.unlocked_items,
-          Date.now(),
-          targetDeviceToken
-        );
-
-        db.prepare(`UPDATE sync_tokens SET status = 'approved_mirror' WHERE code = ?`).run(cleanCode);
-
-        return {
-          success: true,
-          profile: this.getProfile(sourceDeviceToken)
-        };
-      }
+      // Copy data to target device for both mirror and transfer
+      db.prepare(`
+        UPDATE players
+        SET coins = ?, equipped_title = ?, equipped_border = ?, equipped_mate = ?, equipped_card_back = ?, unlocked_items = ?, updated_at = ?
+        WHERE device_token = ?
+      `).run(
+        sourcePlayer.coins,
+        sourcePlayer.equipped_title,
+        sourcePlayer.equipped_border,
+        sourcePlayer.equipped_mate,
+        sourcePlayer.equipped_card_back,
+        sourcePlayer.unlocked_items,
+        Date.now(),
+        targetDeviceToken
+      );
 
       if (action === 'transfer') {
-        // 1. Copy data to target device
-        db.prepare(`
-          UPDATE players
-          SET coins = ?, equipped_title = ?, equipped_border = ?, equipped_mate = ?, equipped_card_back = ?, unlocked_items = ?, updated_at = ?
-          WHERE device_token = ?
-        `).run(
-          sourcePlayer.coins,
-          sourcePlayer.equipped_title,
-          sourcePlayer.equipped_border,
-          sourcePlayer.equipped_mate,
-          sourcePlayer.equipped_card_back,
-          sourcePlayer.unlocked_items,
-          Date.now(),
-          targetDeviceToken
-        );
-
-        // 2. Reset old device to fresh novato account
+        // Reset old device to fresh novato account
         const defaultUnlocked = JSON.stringify(['mate_calabaza', 'title_novato', 'border_default', 'card_clasico']);
         db.prepare(`
           UPDATE players
@@ -972,21 +1012,12 @@ export class ProfileService {
               updated_at = ?
           WHERE device_token = ?
         `).run(defaultUnlocked, Date.now(), sourceDeviceToken);
-
-        db.prepare(`UPDATE sync_tokens SET status = 'approved_transfer' WHERE code = ?`).run(cleanCode);
-
-        return {
-          success: true,
-          profile: this.getProfile(sourceDeviceToken)
-        };
       }
 
-      return { success: false, error: 'Acción no válida' };
+      return {
+        success: true,
+        profile: this.getProfile(sourceDeviceToken)
+      };
     });
-  }
-
-  // Backward compatibility alias
-  public static syncWithCode(currentDeviceToken: string, syncCode: string): { success: boolean; error?: string; profile: PlayerProfileDTO } {
-    return { success: false, error: 'Por favor utilizá el sistema de códigos temporales de 5 minutos.', profile: this.getProfile(currentDeviceToken) };
   }
 }

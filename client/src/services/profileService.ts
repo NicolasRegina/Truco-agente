@@ -38,20 +38,15 @@ export interface PlayerProfile {
 const TOKEN_KEY = 'truco_device_token_v1';
 const CACHED_PROFILE_KEY = 'truco_cached_profile_v1';
 
-function getOrCreateDeviceToken(): string {
-  if (typeof window === 'undefined') return 'ssr_token';
+function loadStoredDeviceToken(): string | null {
+  if (typeof window === 'undefined') return null;
 
   // Request storage persistence
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persist().catch(() => {});
   }
 
-  let token = localStorage.getItem(TOKEN_KEY);
-  if (!token) {
-    token = 'dev_' + Math.random().toString(36).substring(2, 15) + '_' + Date.now().toString(36);
-    localStorage.setItem(TOKEN_KEY, token);
-  }
-  return token;
+  return localStorage.getItem(TOKEN_KEY);
 }
 
 function resolveServerUrl(): string {
@@ -141,7 +136,8 @@ const EVENT_TO_MISSION_ID: Record<string, string> = {
 class ProfileClientService {
   private listeners: Set<ProfileListener> = new Set();
   private currentProfile: PlayerProfile;
-  private token: string = getOrCreateDeviceToken();
+  private token: string | null = loadStoredDeviceToken();
+  private sessionPromise: Promise<string | null> | null = null;
 
   constructor() {
     let cachedProfile: PlayerProfile | null = null;
@@ -154,10 +150,56 @@ class ProfileClientService {
         } catch {}
       }
     }
-    this.currentProfile = cachedProfile || createDefaultFallbackProfile(this.token);
+    this.currentProfile = cachedProfile || createDefaultFallbackProfile(this.token || '');
 
     // Fetch fresh authoritative state from server
     this.refresh();
+  }
+
+  private getAuthHeaders(includeJson = false): Record<string, string> {
+    const headers: Record<string, string> = {};
+    if (includeJson) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (this.token) {
+      headers['Authorization'] = `Bearer ${this.token}`;
+    }
+    return headers;
+  }
+
+  private async ensureSession(preferredName?: string): Promise<string | null> {
+    if (this.token) return this.token;
+    if (this.sessionPromise) return this.sessionPromise;
+
+    this.sessionPromise = (async () => {
+      try {
+        const res = await fetch(`${SERVER_URL}/api/profile/session`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: preferredName })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.deviceToken) {
+            this.token = data.deviceToken;
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem(TOKEN_KEY, data.deviceToken);
+            }
+            if (data.profile) {
+              this.setAndBroadcast(data.profile);
+            }
+            return this.token;
+          }
+        }
+      } catch (e) {
+        console.warn('Could not create server session, staying in offline fallback', e);
+      } finally {
+        this.sessionPromise = null;
+      }
+      return null;
+    })();
+
+    return this.sessionPromise;
   }
 
   public subscribe(listener: ProfileListener): () => void {
@@ -180,12 +222,13 @@ class ProfileClientService {
 
   public async healServer(profileToSync?: PlayerProfile): Promise<PlayerProfile | null> {
     try {
+      const token = await this.ensureSession(profileToSync?.playerName || this.currentProfile.playerName);
+      if (!token) return null;
       const p = profileToSync || this.currentProfile;
       const res = await fetch(`${SERVER_URL}/api/profile/heal`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: this.getAuthHeaders(true),
         body: JSON.stringify({
-          token: this.token,
           playerName: p.playerName,
           coins: p.coins,
           coinsEarnedToday: p.coinsEarnedToday,
@@ -213,7 +256,25 @@ class ProfileClientService {
   public async refresh(): Promise<PlayerProfile> {
     try {
       const savedName = (typeof localStorage !== 'undefined' && localStorage.getItem('truco_saved_player_name')) || this.currentProfile.playerName || 'Nico';
-      const res = await fetch(`${SERVER_URL}/api/profile?token=${encodeURIComponent(this.token)}&name=${encodeURIComponent(savedName)}`);
+      if (!this.token) {
+        await this.ensureSession(savedName);
+        return this.currentProfile;
+      }
+
+      let res = await fetch(`${SERVER_URL}/api/profile?name=${encodeURIComponent(savedName)}`, {
+        headers: this.getAuthHeaders()
+      });
+
+      if (res.status === 401) {
+        this.token = null;
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem(TOKEN_KEY);
+        }
+        const newToken = await this.ensureSession(savedName);
+        if (!newToken) return this.currentProfile;
+        return this.currentProfile;
+      }
+
       if (res.ok) {
         const serverData: PlayerProfile = await res.json();
 
@@ -301,11 +362,12 @@ class ProfileClientService {
 
     // 2. Persist to server if online
     try {
+      const token = await this.ensureSession();
+      if (!token) return;
       const res = await fetch(`${SERVER_URL}/api/profile/record-event`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: this.getAuthHeaders(true),
         body: JSON.stringify({
-          token: this.token,
           eventKey,
           count
         })
@@ -334,11 +396,12 @@ class ProfileClientService {
     const isEarlyForfeit = Boolean(options?.isForfeit && (options?.totalPointsScored ?? 0) < 5);
 
     try {
+      const token = await this.ensureSession();
+      if (!token) return null;
       const res = await fetch(`${SERVER_URL}/api/profile/match-result`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: this.getAuthHeaders(true),
         body: JSON.stringify({
-          token: this.token,
           won,
           matchEvents,
           isPrivateRoom: isPrivate,
@@ -400,10 +463,12 @@ class ProfileClientService {
 
   public async claimMission(missionId: string): Promise<boolean> {
     try {
+      const token = await this.ensureSession();
+      if (!token) return false;
       const res = await fetch(`${SERVER_URL}/api/profile/claim-mission`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: this.token, missionId })
+        headers: this.getAuthHeaders(true),
+        body: JSON.stringify({ missionId })
       });
 
       if (res.ok) {
@@ -436,10 +501,12 @@ class ProfileClientService {
     }
 
     try {
+      const token = await this.ensureSession();
+      if (!token) return { success: false, error: 'No se pudo iniciar sesión con el servidor' };
       const res = await fetch(`${SERVER_URL}/api/profile/buy-item`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: this.token, itemId })
+        headers: this.getAuthHeaders(true),
+        body: JSON.stringify({ itemId })
       });
 
       if (res.ok) {
@@ -488,10 +555,12 @@ class ProfileClientService {
 
     // Sync to server in background if online
     try {
+      const token = await this.ensureSession();
+      if (!token) return true;
       const res = await fetch(`${SERVER_URL}/api/profile/equip-item`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: this.token, itemId })
+        headers: this.getAuthHeaders(true),
+        body: JSON.stringify({ itemId })
       });
 
       if (res.ok) {
@@ -530,10 +599,12 @@ class ProfileClientService {
 
     // 3. Persist to backend database in background
     try {
+      const token = await this.ensureSession(trimmed);
+      if (!token) return { success: true };
       const res = await fetch(`${SERVER_URL}/api/profile/update-name`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: this.token, name: trimmed })
+        headers: this.getAuthHeaders(true),
+        body: JSON.stringify({ name: trimmed })
       });
       if (res.ok) {
         const data = await res.json();
@@ -550,10 +621,11 @@ class ProfileClientService {
 
   public async generateSyncCode(): Promise<{ success: boolean; code?: string; expiresAt?: number; error?: string }> {
     try {
+      const token = await this.ensureSession();
+      if (!token) return { success: false, error: 'Error de conexión con el servidor' };
       const res = await fetch(`${SERVER_URL}/api/profile/generate-sync-code`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: this.token })
+        headers: this.getAuthHeaders(true)
       });
 
       if (res.ok) {
@@ -567,10 +639,12 @@ class ProfileClientService {
 
   public async requestDeviceLink(code: string): Promise<{ success: boolean; error?: string; status?: string }> {
     try {
+      const token = await this.ensureSession();
+      if (!token) return { success: false, error: 'Error de conexión con el servidor' };
       const res = await fetch(`${SERVER_URL}/api/profile/request-link`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: this.token, code })
+        headers: this.getAuthHeaders(true),
+        body: JSON.stringify({ code })
       });
 
       if (res.ok) {
@@ -584,7 +658,11 @@ class ProfileClientService {
 
   public async checkSyncStatus(code: string): Promise<{ status: string; targetName?: string; expiresAt?: number; profile?: PlayerProfile }> {
     try {
-      const res = await fetch(`${SERVER_URL}/api/profile/sync-status?token=${encodeURIComponent(this.token)}&code=${encodeURIComponent(code)}`);
+      const token = await this.ensureSession();
+      if (!token) return { status: 'unknown' };
+      const res = await fetch(`${SERVER_URL}/api/profile/sync-status?code=${encodeURIComponent(code)}`, {
+        headers: this.getAuthHeaders()
+      });
       if (res.ok) {
         const data = await res.json();
         if (data.profile) {
@@ -600,10 +678,12 @@ class ProfileClientService {
 
   public async resolveSyncRequest(code: string, action: 'mirror' | 'transfer' | 'reject'): Promise<{ success: boolean; error?: string }> {
     try {
+      const token = await this.ensureSession();
+      if (!token) return { success: false, error: 'Error al responder a la vinculación' };
       const res = await fetch(`${SERVER_URL}/api/profile/resolve-sync`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: this.token, code, action })
+        headers: this.getAuthHeaders(true),
+        body: JSON.stringify({ code, action })
       });
 
       if (res.ok) {
@@ -617,10 +697,6 @@ class ProfileClientService {
       return { success: false, error: 'Error al responder a la vinculación' };
     }
     return { success: false, error: 'No se pudo completar la operación' };
-  }
-
-  public async syncDevice(syncCode: string): Promise<{ success: boolean; error?: string }> {
-    return this.requestDeviceLink(syncCode);
   }
 
   public claimDailyLoginBonus(): { awarded: boolean; coins: number; streak: number } {
