@@ -37,7 +37,7 @@ export interface PlayedCard {
 export interface Trick {
   readonly number: 1 | 2 | 3;
   readonly cards: PlayedCard[];
-  readonly winner?: TrickWinner;
+  winner?: TrickWinner;
 }
 
 export type GamePhase =

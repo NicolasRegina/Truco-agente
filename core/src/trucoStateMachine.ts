@@ -84,6 +84,25 @@ export function getOtherPlayer(player: PlayerId): PlayerId {
   return player === 'p1' ? 'p2' : 'p1';
 }
 
+function getTrickLeader(state: GameState, trickIndex: number): PlayerId {
+  if (trickIndex === 0) {
+    return state.mano;
+  }
+  const prev = state.tricks[trickIndex - 1];
+  if (prev?.winner === 'p1' || prev?.winner === 'p2') {
+    return prev.winner;
+  }
+  return prev?.cards[0]?.player ?? state.mano;
+}
+
+function getNextTrickTurn(state: GameState): PlayerId {
+  const currentTrick = state.tricks[state.currentTrickIndex];
+  if (currentTrick.cards.length === 1) {
+    return getOtherPlayer(currentTrick.cards[0].player);
+  }
+  return getTrickLeader(state, state.currentTrickIndex);
+}
+
 export function canPlayCovered(state: GameState, _player: PlayerId): boolean {
   if (state.currentTrickIndex > 0) {
     return true;
@@ -318,8 +337,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
           state.envido.isResolved = true; // Flor cancels envido
           addLog(`${pName} suma 3 puntos de Flor.`, 'score');
           state.phase = 'waiting_action';
-          // Turn returns to whose turn it was
-          state.turn = state.tricks[state.currentTrickIndex].cards.length === 0 ? state.mano : other;
+          state.turn = getNextTrickTurn(state);
           checkMatchWinner();
         } else {
           // Other player also has flor, wait for their call
@@ -401,9 +419,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
             state.turn = state.truco.challengedPlayer!;
           } else {
             state.phase = 'waiting_action';
-            // Turn goes back to whose turn it was to play a card
-            const currentTrick = state.tricks[state.currentTrickIndex];
-            state.turn = currentTrick.cards.length === 0 ? state.mano : getOtherPlayer(currentTrick.cards[0].player);
+            state.turn = getNextTrickTurn(state);
           }
         }
       } else if (state.phase === 'flor_pending') {
@@ -423,8 +439,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
 
         if (!checkMatchWinner()) {
           state.phase = 'waiting_action';
-          const currentTrick = state.tricks[state.currentTrickIndex];
-          state.turn = currentTrick.cards.length === 0 ? state.mano : getOtherPlayer(currentTrick.cards[0].player);
+          state.turn = getNextTrickTurn(state);
         }
       } else if (state.phase === 'truco_pending') {
         state.truco.currentLevel = state.truco.pendingLevel!;
@@ -434,13 +449,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
         state.envido.isResolved = true;
         state.phase = 'waiting_action';
 
-        // Turn returns to the player whose turn it was to play card (or caller if responding)
-        const currentTrick = state.tricks[state.currentTrickIndex];
-        if (currentTrick.cards.length === 0) {
-          state.turn = state.mano;
-        } else {
-          state.turn = getOtherPlayer(currentTrick.cards[0].player);
-        }
+        state.turn = getNextTrickTurn(state);
       }
       break;
     }
@@ -468,8 +477,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
             state.turn = state.truco.challengedPlayer!;
           } else {
             state.phase = 'waiting_action';
-            const currentTrick = state.tricks[state.currentTrickIndex];
-            state.turn = currentTrick.cards.length === 0 ? state.mano : getOtherPlayer(currentTrick.cards[0].player);
+            state.turn = getNextTrickTurn(state);
           }
         }
       } else if (state.phase === 'flor_pending') {
@@ -483,8 +491,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
 
         if (!checkMatchWinner()) {
           state.phase = 'waiting_action';
-          const currentTrick = state.tricks[state.currentTrickIndex];
-          state.turn = currentTrick.cards.length === 0 ? state.mano : getOtherPlayer(currentTrick.cards[0].player);
+          state.turn = getNextTrickTurn(state);
         }
       } else if (state.phase === 'truco_pending') {
         // Declining Truco gives points of previous level (or 1 for truco, 2 for retruco, 3 for vale 4)
@@ -544,7 +551,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
         } else {
           trickWinner = 'parda';
         }
-        (currentTrick as { winner?: TrickWinner }).winner = trickWinner;
+        currentTrick.winner = trickWinner;
 
         if (trickWinner === 'parda') {
           addLog(`Parda en la ${currentTrick.number}ª mano.`, 'info');
