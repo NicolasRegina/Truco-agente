@@ -212,7 +212,6 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
 
     // Strict CORS allowlist (never emit Access-Control-Allow-Origin: *)
     const origin = getRequestOrigin(req);
-    const isHealthPath = pathname === '/health' || pathname === '/api/health';
 
     if (origin) {
       if (!allowedOrigins.has(origin)) {
@@ -230,10 +229,10 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       }
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-    } else if (isProduction && pathname.startsWith('/api/') && !isHealthPath) {
-      sendJson(res, 403, { error: 'Origen requerido' });
-      return;
     }
+    // Non-preflight HTTP requests without Origin are allowed: browsers omit Origin on
+    // same-origin GETs (bundled client served by this server), and /api/* is protected
+    // by Bearer auth. Missing Origin is only rejected on the WS upgrade in production.
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
@@ -525,6 +524,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     if (server.listening) {
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
+        server.closeIdleConnections();
       });
     }
   };

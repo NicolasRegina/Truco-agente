@@ -318,15 +318,8 @@ class ProfileClientService {
         return { success: false, error: data.error };
       }
     } catch {
-      // Offline fallback: update profile locally and persist to localStorage
-      console.warn('Procesando compra localmente (Modo Offline):', itemId);
-      const updatedProfile: PlayerProfile = {
-        ...this.currentProfile,
-        coins: this.currentProfile.coins - catalogItem.price,
-        unlockedItems: [...this.currentProfile.unlockedItems, itemId]
-      };
-      this.setAndBroadcast(updatedProfile);
-      return { success: true };
+      // Purchases are server-authoritative (ADR-0002): never deduct coins or unlock items locally
+      return { success: false, error: 'Sin conexión con el servidor. Intentá de nuevo más tarde.' };
     }
     return { success: false, error: 'No se pudo completar la compra' };
   }

@@ -490,44 +490,6 @@ export class ProfileService {
     });
   }
 
-  public static recordEvent(
-    deviceToken: string,
-    eventKey: string
-  ): { profile: PlayerProfileDTO; progressed: boolean } {
-    const validEventKeys = new Set(MISSIONS_POOL.map(m => m.eventKey));
-    if (!validEventKeys.has(eventKey)) {
-      return { profile: this.getProfile(deviceToken), progressed: false };
-    }
-
-    return withImmediateTransaction((db) => {
-      this.ensurePlayer(deviceToken);
-      const today = getTodayDateString();
-      let progressed = false;
-
-      const rawMissions = db.prepare(`
-        SELECT pm.*
-        FROM player_missions pm
-        WHERE pm.device_token = ? AND pm.date = ? AND pm.completed = 0
-      `).all(deviceToken, today) as any[];
-
-      for (const rm of rawMissions) {
-        const def = MISSIONS_POOL.find(m => m.id === rm.mission_id);
-        if (def && def.eventKey === eventKey) {
-          const newProgress = Math.min(rm.target, rm.progress + 1);
-          const isDone = newProgress >= rm.target ? 1 : 0;
-          db.prepare(`
-            UPDATE player_missions
-            SET progress = ?, completed = ?
-            WHERE device_token = ? AND date = ? AND mission_id = ?
-          `).run(newProgress, isDone, deviceToken, today, rm.mission_id);
-          progressed = true;
-        }
-      }
-
-      return { profile: this.getProfile(deviceToken), progressed };
-    });
-  }
-
   public static claimMission(deviceToken: string, missionId: string): { success: boolean; profile: PlayerProfileDTO; bonusAwarded: boolean } {
     return withImmediateTransaction((db) => {
       const today = getTodayDateString();

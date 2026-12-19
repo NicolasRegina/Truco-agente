@@ -105,15 +105,22 @@ describe('Network hardening, WS limits/heartbeat, async static & gracefulShutdow
       expect(okGet.headers.get('access-control-allow-origin')).toBe('https://app.truquero.com');
     });
 
-    it('rejects missing Origin in production on API (except /api/health) and WebSocket upgrade', async () => {
+    it('allows missing Origin on non-preflight HTTP but rejects it on preflight and WebSocket upgrade in production', async () => {
       const { baseUrl, wsUrl } = await startApp({
         allowedOrigins: ['https://app.truquero.com'],
         isProduction: true
       });
 
-      // Missing Origin on /api/profile/session and OPTIONS rejected in prod
+      // Same-origin browser GETs omit Origin: non-preflight HTTP without Origin is allowed (Bearer protects /api/*)
       const apiNoOrigin = await fetch(`${baseUrl}/api/profile/session`, { method: 'POST' });
-      expect(apiNoOrigin.status).toBe(403);
+      expect(apiNoOrigin.status).toBe(201);
+      expect(apiNoOrigin.headers.get('access-control-allow-origin')).toBeNull();
+      const { deviceToken } = (await apiNoOrigin.json()) as { deviceToken: string };
+      const profileNoOrigin = await fetch(`${baseUrl}/api/profile`, {
+        headers: { Authorization: `Bearer ${deviceToken}` }
+      });
+      expect(profileNoOrigin.status).toBe(200);
+      // Preflight without Origin rejected in prod
       const optNoOrigin = await fetch(`${baseUrl}/api/health`, { method: 'OPTIONS' });
       expect(optNoOrigin.status).toBe(403);
 
