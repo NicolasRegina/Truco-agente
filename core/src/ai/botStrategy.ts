@@ -2,6 +2,7 @@ import {
   Card,
   GameAction,
   GameState,
+  PlayedCard,
   PlayerId
 } from '../types';
 import { compareCards } from '../card';
@@ -22,6 +23,10 @@ export function normalizeDifficulty(diff?: BotDifficulty): 'facil' | 'medio' | '
   if (diff === 'novato' || diff === 'facil') return 'facil';
   if (diff === 'intermedio' || diff === 'medio') return 'medio';
   return 'dificil';
+}
+
+function isPlayedCardCovered(entry: PlayedCard): boolean {
+  return Boolean(entry.isCovered || entry.card.isCovered);
 }
 
 export function chooseBotAction(
@@ -224,29 +229,26 @@ export function chooseBotAction(
 
     const pending = state.truco.pendingLevel;
     const currentTrick = state.tricks[state.currentTrickIndex];
-    const myPlayedInTrick = currentTrick.cards.find(pc => pc.player === botPlayer)?.card;
+    const myPlayedEntry = currentTrick.cards.find(pc => pc.player === botPlayer);
+    const myVisibleInTrick =
+      myPlayedEntry && !isPlayedCardCovered(myPlayedEntry) ? myPlayedEntry.card : undefined;
     const oppPlayedEntry = currentTrick.cards.find(pc => pc.player === otherPlayer);
     const oppVisibleInTrick =
-      oppPlayedEntry && !oppPlayedEntry.isCovered && !oppPlayedEntry.card.isCovered
-        ? oppPlayedEntry.card
-        : undefined;
-    const activeCards = myPlayedInTrick ? [...botHand, myPlayedInTrick] : botHand;
+      oppPlayedEntry && !isPlayedCardCovered(oppPlayedEntry) ? oppPlayedEntry.card : undefined;
+    const activeCards = myVisibleInTrick ? [...botHand, myVisibleInTrick] : botHand;
     const handPower = activeCards.reduce((acc, c) => acc + c.rank, 0);
     const maxRank = activeCards.reduce((max, c) => (c.rank > max ? c.rank : max), 0);
     const trickIndex = state.currentTrickIndex;
     const trick1Winner = state.tricks[0]?.winner;
     const hasAdvantage = trick1Winner === botPlayer || (trick1Winner === 'parda' && isMano);
 
-    // Check if the bot already wins the current trick with a visible card comparison
-    const alreadyWinningCurrentTrick = Boolean(
-      myPlayedInTrick && oppVisibleInTrick && compareCards(myPlayedInTrick, oppVisibleInTrick) > 0
-    );
+    // Check if the bot holds a card beating the opponent's visible card in the current trick
     const canBeatVisibleOpp = Boolean(
       oppVisibleInTrick && botHand.some(c => compareCards(c, oppVisibleInTrick) > 0)
     );
     const guaranteedHandWin =
-      (trickIndex === 2 && (alreadyWinningCurrentTrick || canBeatVisibleOpp)) ||
-      (trickIndex === 1 && hasAdvantage && (alreadyWinningCurrentTrick || canBeatVisibleOpp));
+      (trickIndex === 2 && canBeatVisibleOpp) ||
+      (trickIndex === 1 && (hasAdvantage || trick1Winner === 'parda') && canBeatVisibleOpp);
 
     // "El envido está primero"
     if (available.includes('CALL_ENVIDO')) {
@@ -551,7 +553,7 @@ function pickBestCardToPlay(
     // Respondiendo a la carta del rival:
     // ------------------------------------
     const oppEntry = currentTrick.cards[0];
-    if (oppEntry.isCovered || oppEntry.card.isCovered) {
+    if (isPlayedCardCovered(oppEntry)) {
       // Never inspect a covered opponent card's real rank; play lowest card to win economically.
       return lowest;
     }

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { createCard } from '../src/card';
 import { applyAction, createInitialGameState } from '../src/trucoStateMachine';
 
-describe('Ticket 2: Turn restoration by trick leader across tricks 1-3', () => {
+describe('Turn restoration by trick leader across tricks 1-3', () => {
   it('returns turn to Pie after Pie sings solo Flor following Mano playing trick 1 card (no double-play soft-lock)', () => {
     const deck = () => [
       createCard(4, 'copa'), createCard(7, 'espada'),

@@ -103,6 +103,14 @@ function getNextTrickTurn(state: GameState): PlayerId {
   return getTrickLeader(state, state.currentTrickIndex);
 }
 
+function hasUnresolvedFlor(state: GameState, player: PlayerId): boolean {
+  return (
+    state.config.withFlor &&
+    !state.flor.isResolved &&
+    hasFlor(state.hands[player].concat(state.playedCards[player]))
+  );
+}
+
 export function canPlayCovered(state: GameState, _player: PlayerId): boolean {
   if (state.currentTrickIndex > 0) {
     return true;
@@ -164,10 +172,8 @@ export function getAvailableActions(state: GameState, player: PlayerId): ActionT
     }
 
     // 3. Flor calls (if withFlor enabled and player has Flor)
-    if (state.config.withFlor && !state.flor.isResolved && isFirstTrick && cardsPlayedByPlayer === 0) {
-      if (hasFlor(state.hands[player].concat(state.playedCards[player]))) {
-        actions.push('CALL_FLOR');
-      }
+    if (isFirstTrick && cardsPlayedByPlayer === 0 && hasUnresolvedFlor(state, player)) {
+      actions.push('CALL_FLOR');
     }
 
     // 4. Truco / Retruco / Vale Cuatro
@@ -200,11 +206,8 @@ export function getAvailableActions(state: GameState, player: PlayerId): ActionT
     }
 
     // Argentine Rule: "Flor anula el Envido"
-    if (state.config.withFlor && !state.flor.isResolved) {
-      const allPlayerCards = state.hands[player].concat(state.playedCards[player]);
-      if (hasFlor(allPlayerCards)) {
-        actions.push('CALL_FLOR');
-      }
+    if (hasUnresolvedFlor(state, player)) {
+      actions.push('CALL_FLOR');
     }
 
     actions.push('IRSE_AL_MAZO');
@@ -245,9 +248,7 @@ export function getAvailableActions(state: GameState, player: PlayerId): ActionT
     if (
       state.currentTrickIndex === 0 &&
       state.playedCards[player].length === 0 &&
-      state.config.withFlor &&
-      !state.flor.isResolved &&
-      hasFlor(state.hands[player].concat(state.playedCards[player]))
+      hasUnresolvedFlor(state, player)
     ) {
       actions.push('CALL_FLOR');
     }
@@ -279,6 +280,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
     state.flor.pointsAwarded = points;
     state.flor.currentCall = null;
     state.envido.isResolved = true; // Flor cancels envido
+    state.envido.currentCall = null;
   };
 
   const resumeAfterChant = () => {

@@ -8,7 +8,7 @@ import {
   startNextHand
 } from '../src/trucoStateMachine';
 
-describe('Ticket 1: Strict action validation, covered cards & immutability', () => {
+describe('Strict action validation, covered cards & immutability', () => {
   it('treats out-of-turn and terminal-phase actions as pure no-ops', () => {
     const initial = createInitialGameState({ maxScore: 30, withFlor: false });
     expect(initial.turn).toBe('p1');

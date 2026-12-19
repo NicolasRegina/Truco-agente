@@ -202,6 +202,7 @@ describe('Flor Engine', () => {
     expect(sFold.flor.pointsAwarded).toBe(3);
     expect(sFold.flor.currentCall).toBeNull();
     expect(sFold.envido.isResolved).toBe(true);
+    expect(sFold.envido.currentCall).toBeNull();
 
     // Paused Truco + Contraflor fold: 4 Contraflor + 1 declined Truco = 5 (NO Envido pt!)
     let sPaused = createInitialGameState({ maxScore: 30, withFlor: true }, bothFlorDeck);
@@ -211,5 +212,21 @@ describe('Flor Engine', () => {
     sPaused = applyAction(sPaused, { type: 'IRSE_AL_MAZO', player: 'p2' });
     expect(sPaused.score.p1).toBe(5);
     expect(sPaused.flor.pointsAwarded).toBe(4);
+  });
+
+  it('clears envido.currentCall when Flor cancels pending Envido', () => {
+    const florDeck = () => [
+      createCard(4, 'copa'), createCard(7, 'espada'),
+      createCard(5, 'oro'), createCard(6, 'espada'),
+      createCard(6, 'basto'), createCard(5, 'espada')
+    ];
+    let state = createInitialGameState({ maxScore: 30, withFlor: true }, florDeck);
+    state = applyAction(state, { type: 'CALL_ENVIDO', player: 'p1' });
+    expect(state.envido.currentCall).toBe('envido');
+
+    state = applyAction(state, { type: 'CALL_FLOR', player: 'p2' });
+    expect(state.envido.isResolved).toBe(true);
+    expect(state.envido.currentCall).toBeNull();
+    expect(state.flor.isResolved).toBe(true);
   });
 });

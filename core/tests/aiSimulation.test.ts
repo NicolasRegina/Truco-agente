@@ -7,14 +7,7 @@ import {
 } from '../src/trucoStateMachine';
 import { chooseBotAction, BotDifficulty } from '../src/ai/botStrategy';
 import { createDeck } from '../src/card';
-
-function makeSeededRng(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (1664525 * s + 1013904223) >>> 0;
-    return s / 0x100000000;
-  };
-}
+import { makeSeededRng } from './helpers/rng';
 
 function makeDeckProvider(rng: () => number) {
   return () => {

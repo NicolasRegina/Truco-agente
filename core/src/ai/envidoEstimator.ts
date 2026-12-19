@@ -45,15 +45,17 @@ export function estimateEnvidoOdds(
   let losses = 0;
 
   for (let s = 0; s < SAMPLES; s++) {
-    const pickedIndices: number[] = [];
+    const pool = remainingDeck.slice();
     const sampled: Card[] = [];
 
-    while (sampled.length < drawCount) {
-      const idx = Math.floor(rng() * remainingDeck.length);
-      if (!pickedIndices.includes(idx)) {
-        pickedIndices.push(idx);
-        sampled.push(remainingDeck[idx]);
-      }
+    for (let k = 0; k < drawCount; k++) {
+      const remaining = pool.length - k;
+      const offset = Math.min(remaining - 1, Math.max(0, Math.floor(rng() * remaining)));
+      const pick = k + offset;
+      const tmp = pool[k];
+      pool[k] = pool[pick];
+      pool[pick] = tmp;
+      sampled.push(pool[k]);
     }
 
     const opponentCards = [...visibleOpp, ...sampled];
