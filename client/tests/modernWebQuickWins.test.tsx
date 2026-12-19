@@ -105,8 +105,14 @@ describe('Ticket #14: Modern Web Guidance quick wins', () => {
     const css = fs.readFileSync(cssPath, 'utf8');
 
     expect(css).toContain('@media (prefers-reduced-motion: no-preference)');
+    expect(css).toContain('@media (prefers-reduced-motion: reduce)');
     expect(css).not.toContain('will-change: transform');
     expect(css).not.toMatch(/transition\s*:\s*all\b/);
+
+    const fanHandPath = path.resolve(__dirname, '../src/components/FanHand.tsx');
+    const fanHand = fs.readFileSync(fanHandPath, 'utf8');
+    expect(fanHand).not.toContain('will-change-transform');
+    expect(fanHand).not.toContain('transition-all');
 
     const keyframeBlocks = css.match(/@keyframes\s+[\w-]+\s*\{[\s\S]*?\n\}/g) || [];
     expect(keyframeBlocks.length).toBeGreaterThanOrEqual(4);

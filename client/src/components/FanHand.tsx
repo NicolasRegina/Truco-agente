@@ -59,7 +59,7 @@ export const FanHand: React.FC<FanHandProps> = ({
             key={card.id}
             onMouseEnter={() => setHoveredIdx(idx)}
             onMouseLeave={() => setHoveredIdx(null)}
-            className="transition-all duration-200 ease-out relative transform-gpu will-change-transform"
+            className="transition-transform duration-200 ease-out relative transform-gpu"
             style={{
               transform: isHovered
                 ? `translate(${geom.translateX}px, -16px) scale(1.06) rotate(0deg)`

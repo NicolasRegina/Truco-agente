@@ -24,6 +24,9 @@ export const gauchoTheme: ThemeDefinition = {
         <img
           src="/themes/gaucho/card_back.jpg"
           alt="Dorso Truco"
+          width={96}
+          height={144}
+          decoding="async"
           className="w-full h-full object-cover rounded shadow-inner"
         />
       </div>

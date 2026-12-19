@@ -65,7 +65,7 @@ export const CardView: React.FC<CardViewProps> = ({
   if (isFlipped || !card || card.id === 'hidden_card' || card.id.startsWith('hidden') || card.isCovered) {
     return (
       <div
-        className={`${sizeClasses} rounded-lg sm:rounded-xl overflow-hidden border-2 border-amber-500/80 shadow-card flex items-center justify-center relative select-none transition-all duration-200 bg-stone-900 ${className}`}
+        className={`${sizeClasses} rounded-lg sm:rounded-xl overflow-hidden border-2 border-amber-500/80 shadow-card flex items-center justify-center relative select-none transition-transform duration-200 bg-stone-900 ${className}`}
       >
         <img
           src={cardBackSrc}
@@ -114,7 +114,7 @@ export const CardView: React.FC<CardViewProps> = ({
           ${isTopTrump ? 'border-amber-400 ring-2 ring-amber-400/80 shadow-2xl' : 'border-stone-800 shadow-card'}
           ${isPlayable ? 'cursor-pointer hover:-translate-y-3 hover:shadow-card-hover active:scale-95 transition-transform' : ''}
           ${selected ? '-translate-y-4 ring-4 ring-amber-400' : ''}
-          relative select-none transition-all duration-200 bg-[#f5ede0]
+          relative select-none transition-transform duration-200 bg-[#f5ede0]
           ${className}
         `}
       >
@@ -142,7 +142,7 @@ export const CardView: React.FC<CardViewProps> = ({
           ${isTopTrump ? (isMacho ? 'card-macho ring-2 ring-sky-400' : isHembra ? 'card-hembra ring-2 ring-emerald-400' : 'card-siete-oro ring-2 ring-amber-400') : ''}
           ${isPlayable ? 'cursor-pointer hover:-translate-y-3 hover:shadow-card-hover active:scale-95 transition-transform' : ''}
           ${selected ? '-translate-y-4 ring-4 ring-amber-400' : ''}
-          transition-all duration-200
+          transition-transform duration-200
           ${className}
         `}
       >
@@ -168,7 +168,7 @@ export const CardView: React.FC<CardViewProps> = ({
         ${isTopTrump ? (isMacho ? 'card-macho' : isHembra ? 'card-hembra' : 'card-siete-oro') : 'shadow-card'}
         ${isPlayable ? 'cursor-pointer hover:-translate-y-3 hover:shadow-card-hover active:scale-95 transition-transform' : ''}
         ${selected ? '-translate-y-4 ring-4 ring-amber-400' : ''}
-        flex flex-col justify-between p-1.5 sm:p-2 relative select-none transition-all duration-200
+        flex flex-col justify-between p-1.5 sm:p-2 relative select-none transition-transform duration-200
         ${className}
       `}
     >

@@ -380,8 +380,9 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
                         autoFocus
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
-                            e.preventDefault();
+                            // Block submit during IME composition (keyCode 229 covers Safari WebKit bug 165004)
                             if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                            e.preventDefault();
                             handleSaveName();
                           }
                           if (e.key === 'Escape') setEditingName(false);
