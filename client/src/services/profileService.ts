@@ -270,8 +270,7 @@ class ProfileClientService {
         if (typeof localStorage !== 'undefined') {
           localStorage.removeItem(TOKEN_KEY);
         }
-        const newToken = await this.ensureSession(savedName);
-        if (!newToken) return this.currentProfile;
+        await this.ensureSession(savedName);
         return this.currentProfile;
       }
 

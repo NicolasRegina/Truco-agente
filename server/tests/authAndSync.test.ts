@@ -30,15 +30,19 @@ describe('Bearer CSPRNG session auth & sync hardening (#10)', () => {
     }
   });
 
+  async function createSession(name: string): Promise<{ deviceToken: string; profile: any }> {
+    const res = await fetch(`${baseUrl}/api/profile/session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name })
+    });
+    expect(res.status).toBe(201);
+    return res.json();
+  }
+
   describe('Slice 1: POST /api/profile/session and strict Bearer auth', () => {
     it('POST /api/profile/session issues a CSPRNG deviceToken and persists profile in SQLite', async () => {
-      const res = await fetch(`${baseUrl}/api/profile/session`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'Sofía' })
-      });
-      expect(res.status).toBe(201);
-      const data = await res.json();
+      const data = await createSession('Sofía');
       expect(typeof data.deviceToken).toBe('string');
       expect(data.deviceToken.length).toBeGreaterThanOrEqual(43);
       expect(data.deviceToken).toMatch(/^[A-Za-z0-9_-]+$/);
@@ -72,12 +76,7 @@ describe('Bearer CSPRNG session auth & sync hardening (#10)', () => {
     });
 
     it('rejects tokens passed only via query string (?token=...) with 401', async () => {
-      const sRes = await fetch(`${baseUrl}/api/profile/session`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'Test' })
-      });
-      const { deviceToken } = await sRes.json();
+      const { deviceToken } = await createSession('Test');
 
       const profRes = await fetch(`${baseUrl}/api/profile?token=${encodeURIComponent(deviceToken)}`);
       expect(profRes.status).toBe(401);
@@ -115,19 +114,20 @@ describe('Bearer CSPRNG session auth & sync hardening (#10)', () => {
   });
 
   describe('Slice 2: sync-status auth, atomic consumption, sync rate-limit, remove sync-device', () => {
-    async function createSession(name: string): Promise<string> {
-      const res = await fetch(`${baseUrl}/api/profile/session`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name })
-      });
-      const data = await res.json();
-      return data.deviceToken;
+    async function createToken(name: string): Promise<string> {
+      return (await createSession(name)).deviceToken;
     }
 
-    it('removes legacy POST /api/profile/sync-device (returns 404)', async () => {
-      const token = await createSession('Legacy');
-      const res = await fetch(`${baseUrl}/api/profile/sync-device`, {
+    it('removes legacy /api/profile/sync-device (returns 404 with or without auth)', async () => {
+      const unauthRes = await fetch(`${baseUrl}/api/profile/sync-device`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ syncCode: 'TRUCO-AAAAAA' })
+      });
+      expect(unauthRes.status).toBe(404);
+
+      const token = await createToken('Legacy');
+      const authRes = await fetch(`${baseUrl}/api/profile/sync-device`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -135,13 +135,18 @@ describe('Bearer CSPRNG session auth & sync hardening (#10)', () => {
         },
         body: JSON.stringify({ syncCode: 'TRUCO-AAAAAA' })
       });
-      expect(res.status).toBe(404);
+      expect(authRes.status).toBe(404);
+
+      const getRes = await fetch(`${baseUrl}/api/profile/sync-device`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      expect(getRes.status).toBe(404);
     });
 
     it('runs mirror and transfer atomically with single-use consumption and blocks third-party sync-status', async () => {
-      const src = await createSession('Origen');
-      const dst = await createSession('Destino');
-      const spy = await createSession('Tercero');
+      const src = await createToken('Origen');
+      const dst = await createToken('Destino');
+      const spy = await createToken('Tercero');
       getDb().prepare('UPDATE players SET coins = 88, equipped_mate = ? WHERE device_token = ?').run('imperial', src);
 
       // Generate code on source
@@ -212,11 +217,40 @@ describe('Bearer CSPRNG session auth & sync hardening (#10)', () => {
       const consumedData = await consumedAgain.json();
       expect(consumedData.status).toBe('expired');
       expect(consumedData.profile).toBeUndefined();
+
+      // Full transfer flow resets source and transfers profile atomically
+      const txSrc = await createToken('OrigenTx');
+      const txDst = await createToken('DestinoTx');
+      getDb().prepare('UPDATE players SET coins = 64, equipped_mate = ? WHERE device_token = ?').run('algarrobo', txSrc);
+
+      const txGen = await (await fetch(`${baseUrl}/api/profile/generate-sync-code`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${txSrc}` }
+      })).json();
+      await fetch(`${baseUrl}/api/profile/request-link`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${txDst}` },
+        body: JSON.stringify({ code: txGen.code })
+      });
+      const txResolve = await (await fetch(`${baseUrl}/api/profile/resolve-sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${txSrc}` },
+        body: JSON.stringify({ code: txGen.code, action: 'transfer' })
+      })).json();
+      expect(txResolve.success).toBe(true);
+      expect(txResolve.profile.coins).toBe(0);
+
+      const txDstStatus = await (await fetch(`${baseUrl}/api/profile/sync-status?code=${encodeURIComponent(txGen.code)}`, {
+        headers: { Authorization: `Bearer ${txDst}` }
+      })).json();
+      expect(txDstStatus.status).toBe('approved_transfer');
+      expect(txDstStatus.profile.coins).toBe(64);
+      expect(txDstStatus.profile.equippedMate).toBe('algarrobo');
     });
 
     it('enforces dedicated rate-limits per token and per IP on sync endpoints', async () => {
-      const tokA = await createSession('UserA');
-      const tokB = await createSession('UserB');
+      const tokA = await createToken('UserA');
+      const tokB = await createToken('UserB');
 
       // generate-sync-code allows 10 requests per 10 minutes per IP & per token
       for (let i = 0; i < 10; i++) {

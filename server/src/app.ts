@@ -187,6 +187,22 @@ export function createAppServer(): AppServer {
     return ipLimited || tokenLimited;
   }
 
+  function enforceSyncRateLimit(
+    res: http.ServerResponse,
+    bucket: string,
+    ip: string,
+    token: string,
+    maxRequests: number,
+    windowMs: number
+  ): boolean {
+    if (isSyncRateLimited(bucket, ip, token, maxRequests, windowMs)) {
+      res.writeHead(429, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Demasiadas solicitudes de sincronización. Intentá más tarde.' }));
+      return true;
+    }
+    return false;
+  }
+
   // Cleanup expired rate limit entries every 5 minutes
   const rateLimitCleanupInterval = setInterval(() => {
     const now = Date.now();
@@ -254,6 +270,12 @@ export function createAppServer(): AppServer {
 
     // --- Profile & Economy Endpoints ---
     try {
+      if (pathname === '/api/profile/sync-device') {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Endpoint eliminado' }));
+        return;
+      }
+
       if (pathname === '/api/profile/session' && req.method === 'POST') {
         const body = await parseJsonBody(req);
         const name = typeof body?.name === 'string' ? body.name : undefined;
@@ -399,11 +421,7 @@ export function createAppServer(): AppServer {
         }
 
         if (pathname === '/api/profile/generate-sync-code' && req.method === 'POST') {
-          if (isSyncRateLimited('generate', clientIp, token, 10, 10 * 60 * 1000)) {
-            res.writeHead(429, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: 'Demasiadas solicitudes de sincronización. Intentá más tarde.' }));
-            return;
-          }
+          if (enforceSyncRateLimit(res, 'generate', clientIp, token, 10, 10 * 60 * 1000)) return;
           const result = ProfileService.generateEphemeralSyncCode(token);
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(result));
@@ -411,11 +429,7 @@ export function createAppServer(): AppServer {
         }
 
         if (pathname === '/api/profile/request-link' && req.method === 'POST') {
-          if (isSyncRateLimited('request-link', clientIp, token, 10, 10 * 60 * 1000)) {
-            res.writeHead(429, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: 'Demasiadas solicitudes de sincronización. Intentá más tarde.' }));
-            return;
-          }
+          if (enforceSyncRateLimit(res, 'request-link', clientIp, token, 10, 10 * 60 * 1000)) return;
           const body = await parseJsonBody(req);
           const { code } = body;
 
@@ -432,11 +446,7 @@ export function createAppServer(): AppServer {
         }
 
         if (pathname === '/api/profile/sync-status' && req.method === 'GET') {
-          if (isSyncRateLimited('sync-status', clientIp, token, 30, 60 * 1000)) {
-            res.writeHead(429, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: 'Demasiadas solicitudes de sincronización. Intentá más tarde.' }));
-            return;
-          }
+          if (enforceSyncRateLimit(res, 'sync-status', clientIp, token, 30, 60 * 1000)) return;
           const code = parsedUrl.searchParams.get('code') || '';
 
           if (!code) {
@@ -457,11 +467,7 @@ export function createAppServer(): AppServer {
         }
 
         if (pathname === '/api/profile/resolve-sync' && req.method === 'POST') {
-          if (isSyncRateLimited('resolve-sync', clientIp, token, 15, 10 * 60 * 1000)) {
-            res.writeHead(429, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: 'Demasiadas solicitudes de sincronización. Intentá más tarde.' }));
-            return;
-          }
+          if (enforceSyncRateLimit(res, 'resolve-sync', clientIp, token, 15, 10 * 60 * 1000)) return;
           const body = await parseJsonBody(req);
           const { code, action } = body;
 
@@ -481,6 +487,12 @@ export function createAppServer(): AppServer {
       console.error('API Error:', err);
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: err.message || 'Internal Server Error' }));
+      return;
+    }
+
+    if (pathname.startsWith('/api/')) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'API endpoint no encontrado' }));
       return;
     }
 
