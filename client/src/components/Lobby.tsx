@@ -88,12 +88,17 @@ export const Lobby: React.FC<LobbyProps> = ({
 
   const [dailyBonus, setDailyBonus] = useState<{ coins: number; streak: number } | null>(null);
 
-  // Daily retention login bonus
+  // Daily retention login bonus (server-authoritative)
   useEffect(() => {
-    const res = profileService.claimDailyLoginBonus();
-    if (res.awarded) {
-      setDailyBonus({ coins: res.coins, streak: res.streak });
-    }
+    let cancelled = false;
+    profileService.claimDailyLoginBonus().then((res) => {
+      if (!cancelled && res.awarded) {
+        setDailyBonus({ coins: res.coins, streak: res.streak });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const [nameError, setNameError] = useState<string | null>(null);

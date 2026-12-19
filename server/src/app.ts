@@ -106,6 +106,12 @@ function serveStaticFile(req: http.IncomingMessage, res: http.ServerResponse, pa
 }
 
 const MAX_BODY_BYTES = 64 * 1024; // 64 KB max payload limit
+const REMOVED_PROFILE_ENDPOINTS = new Set([
+  '/api/profile/heal',
+  '/api/profile/match-result',
+  '/api/profile/record-event',
+  '/api/profile/sync-device'
+]);
 
 function parseJsonBody(req: http.IncomingMessage): Promise<any> {
   return new Promise((resolve, reject) => {
@@ -270,7 +276,7 @@ export function createAppServer(): AppServer {
 
     // --- Profile & Economy Endpoints ---
     try {
-      if (pathname === '/api/profile/sync-device') {
+      if (REMOVED_PROFILE_ENDPOINTS.has(pathname)) {
         res.writeHead(404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Endpoint eliminado' }));
         return;
@@ -301,32 +307,8 @@ export function createAppServer(): AppServer {
           return;
         }
 
-        if (pathname === '/api/profile/heal' && req.method === 'POST') {
-          const body = await parseJsonBody(req);
-          const {
-            playerName,
-            coins,
-            coinsEarnedToday,
-            unlockedItems,
-            equippedTitle,
-            equippedBorder,
-            equippedMate,
-            equippedCardBack,
-            missions
-          } = body;
-
-          const result = ProfileService.healOrRestorePlayer({
-            deviceToken: token,
-            playerName,
-            coins,
-            coinsEarnedToday,
-            unlockedItems,
-            equippedTitle,
-            equippedBorder,
-            equippedMate,
-            equippedCardBack,
-            missions
-          });
+        if (pathname === '/api/profile/daily-bonus' && req.method === 'POST') {
+          const result = ProfileService.claimDailyLoginBonus(token);
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(result));
           return;
@@ -338,36 +320,6 @@ export function createAppServer(): AppServer {
 
           const result = ProfileService.updatePlayerName(token, name);
           res.writeHead(result.success ? 200 : 400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(result));
-          return;
-        }
-
-        if (pathname === '/api/profile/match-result' && req.method === 'POST') {
-          const body = await parseJsonBody(req);
-          const { won, matchEvents, isPrivateRoom, isForfeit, totalPointsScored } = body;
-
-          const result = ProfileService.recordMatchResult(token, Boolean(won), matchEvents || [], {
-            isPrivateRoom: Boolean(isPrivateRoom),
-            isForfeit: Boolean(isForfeit),
-            totalPointsScored: Number(totalPointsScored || 0)
-          });
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(result));
-          return;
-        }
-
-        if (pathname === '/api/profile/record-event' && req.method === 'POST') {
-          const body = await parseJsonBody(req);
-          const { eventKey, count } = body;
-
-          if (!eventKey) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: 'Missing parameters' }));
-            return;
-          }
-
-          const result = ProfileService.recordEvent(token, eventKey, count || 1);
-          res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(result));
           return;
         }

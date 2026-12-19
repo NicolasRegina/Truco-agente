@@ -15,7 +15,7 @@ export const MISSIONS_POOL: MissionDefinition[] = [
     id: 'mesa_a_medida',
     category: 'config',
     title: 'Mesa a medida',
-    description: 'Jugá una partida personalizada (15 pts, con Flor o contra el bot)',
+    description: 'Jugá una partida pública personalizada (15 pts o con Flor)',
     target: 1,
     rewardCoins: 3,
     eventKey: 'custom_game'
@@ -24,7 +24,7 @@ export const MISSIONS_POOL: MissionDefinition[] = [
     id: 'encuentro_pulperia',
     category: 'config',
     title: 'Encuentro en la Pulpería',
-    description: 'Completá 2 partidas en cualquier modalidad',
+    description: 'Completá 2 partidas públicas en línea',
     target: 2,
     rewardCoins: 3,
     eventKey: 'play_match'
@@ -33,7 +33,7 @@ export const MISSIONS_POOL: MissionDefinition[] = [
     id: 'duelo_gaucho',
     category: 'config',
     title: 'Duelo Gaucho',
-    description: 'Jugá una partida en línea o contra el bot',
+    description: 'Jugá una partida pública en línea',
     target: 1,
     rewardCoins: 3,
     eventKey: 'hard_or_online_match'

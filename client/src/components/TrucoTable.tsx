@@ -4,8 +4,7 @@ import {
   GameAction,
   GameState,
   HandLogEntry,
-  PlayerId,
-  calculateEnvido
+  PlayerId
 } from '@truco/core';
 import { CardView, preloadCardImages } from './CardView';
 import { ScoreBoard } from './ScoreBoard';
@@ -37,7 +36,6 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { usePlayerProfile } from '../hooks/usePlayerProfile';
-import { profileService } from '../services/profileService';
 
 interface TrucoTableProps {
   state: GameState;
@@ -48,6 +46,8 @@ interface TrucoTableProps {
   onBackToLobby: () => void;
   onLeaveRoom?: () => void;
   onSendChat: (text: string) => void;
+  onDrinkMate?: () => void;
+  onlineMatchReward?: { coinsEarned: number; capped: boolean; reason?: string } | null;
   isOnlineMultiplayer?: boolean;
   opponentDisconnected?: boolean;
   roomId?: string;
@@ -63,6 +63,8 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
   onBackToLobby,
   onLeaveRoom,
   onSendChat,
+  onDrinkMate,
+  onlineMatchReward = null,
   isOnlineMultiplayer = false,
   opponentDisconnected = false,
   roomId,
@@ -75,10 +77,10 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
   const [showSettings, setShowSettings] = useState(false);
   const [coveredMode, setCoveredMode] = useState(false);
 
-  // Player Profile & Economy Rewards
+  // Player Profile & Server-Authoritative Online Economy Rewards
   const profile = usePlayerProfile();
-  const [matchReward, setMatchReward] = useState<{ coinsEarned: number; capped: boolean } | null>(null);
-  const [matchRewardRecorded, setMatchRewardRecorded] = useState(false);
+  const matchReward = isOnlineMultiplayer ? onlineMatchReward : null;
+  const rewardSoundPlayedRef = useRef(false);
 
   // Modo Aprendiz (Coach Criollo)
   const [coachMode, setCoachMode] = useState(() => {
@@ -153,107 +155,20 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
     state.truco.currentLevel
   ]);
 
-  // Accumulated events during the match
-  const matchEventsRef = useRef<string[]>([]);
-
-  const trackEvent = (eventKey: string) => {
-    matchEventsRef.current.push(eventKey);
-    profileService.recordEvent(eventKey);
-  };
-
-  // Track mission: El Envido está Primero (Sumá al menos 28 puntos de envido en una mano)
-  const lastEnvidoHandChecked = useRef<number>(-1);
+  // Play reward sound once when server grants coins for a finished online match
   useEffect(() => {
-    if (state.handNumber !== lastEnvidoHandChecked.current && myHand.length === 3) {
-      lastEnvidoHandChecked.current = state.handNumber;
-      const envidoScore = calculateEnvido(myHand);
-      if (envidoScore >= 28) {
-        trackEvent('high_envido');
-      }
+    if (!state.matchWinner) {
+      rewardSoundPlayedRef.current = false;
+      return;
     }
-  }, [state.handNumber, myHand]);
-
-  // Track mission: Tanto Bravo (Cantá y ganá un Envido o Real Envido)
-  const lastEnvidoResolvedHand = useRef<number>(-1);
-  useEffect(() => {
-    if (
-      state.envido.isResolved &&
-      state.envido.winner === myPlayerId &&
-      lastEnvidoResolvedHand.current !== state.handNumber
-    ) {
-      lastEnvidoResolvedHand.current = state.handNumber;
-      trackEvent('win_envido');
+    if (matchReward && matchReward.coinsEarned > 0 && !rewardSoundPlayedRef.current) {
+      rewardSoundPlayedRef.current = true;
+      soundFx.playScoreTally();
     }
-  }, [state.envido.isResolved, state.envido.winner, state.handNumber, myPlayerId]);
+  }, [state.matchWinner, matchReward]);
 
-  // Track mission: El Arte del Engaño (Ganá una mano jugando al menos una carta tapada)
-  const lastHandWinnerChecked = useRef<number>(-1);
-  useEffect(() => {
-    if (
-      state.phase === 'hand_ended' &&
-      state.handWinner === myPlayerId &&
-      lastHandWinnerChecked.current !== state.handNumber
-    ) {
-      lastHandWinnerChecked.current = state.handNumber;
-      const playedCovered = (state.playedCards[myPlayerId] || []).some(c => c.isCovered);
-      if (playedCovered) {
-        trackEvent('win_covered_card');
-      }
-    }
-  }, [state.phase, state.handWinner, state.handNumber, myPlayerId, state.playedCards]);
-
-  // Record match result & award coins / advance missions when match ends
-  useEffect(() => {
-    if (state.matchWinner && !matchRewardRecorded) {
-      setMatchRewardRecorded(true);
-      const won = state.matchWinner === myPlayerId;
-      const isPrivateRoom = Boolean(state.config.isPrivate);
-      const isForfeit = Boolean(state.forfeitWinner);
-      const totalPointsScored = (state.score?.p1 || 0) + (state.score?.p2 || 0);
-
-      // Only track mission plays if not private room and not early forfeit
-      if (!isPrivateRoom && (!isForfeit || totalPointsScored >= 5)) {
-        // Encuentro en la Pulpería: Completá 2 partidas en cualquier modalidad
-        trackEvent('play_match');
-
-        // Duelo Gaucho: Jugá una partida en línea o contra el bot (always completed on match end)
-        trackEvent('hard_or_online_match');
-
-        // Mesa a medida: Jugá una partida personalizada (15 pts, con Flor o contra el bot)
-        if (state.config.maxScore === 15 || state.config.withFlor || !isOnlineMultiplayer) {
-          trackEvent('custom_game');
-        }
-      }
-
-      profileService.recordMatch(won, matchEventsRef.current, {
-        isPrivateRoom,
-        isForfeit,
-        totalPointsScored
-      }).then((res) => {
-        if (res) {
-          setMatchReward(res);
-          if (res.coinsEarned > 0) {
-            soundFx.playScoreTally();
-          }
-        }
-      });
-    }
-  }, [state.matchWinner, matchRewardRecorded, myPlayerId, state.config, isOnlineMultiplayer, state.score, state.forfeitWinner]);
-
-  // Handle player actions with mission tracking
   const handleAction = (action: GameAction) => {
     setCoachAdvice(null);
-
-    // Track mission: ¡Retruco, Carajo! (Cantá Retruco o Vale Cuatro en cualquier mano)
-    if (action.type === 'CALL_RETRUCO' || action.type === 'CALL_VALE_CUATRO') {
-      trackEvent('call_retruco');
-    }
-
-    // Track mission: Coraje Criollo (Aceptá una Falta Envido con ¡Quiero!)
-    if (action.type === 'QUIERO' && state.envido.currentCall === 'falta_envido') {
-      trackEvent('accept_falta_envido');
-    }
-
     onAction(action);
   };
 
@@ -664,7 +579,7 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
           <InteractiveMate
             mateStyle={profile?.equippedMate}
             onDrink={() => {
-              trackEvent('drink_mate');
+              onDrinkMate?.();
             }}
           />
         </div>
@@ -673,7 +588,6 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
         <div className="absolute bottom-1.5 right-1.5 sm:bottom-4 sm:right-4 z-30 scale-75 sm:scale-100 origin-bottom-right pointer-events-auto">
           <ChatEmotes
             onSendMessage={(text) => {
-              trackEvent('send_emote');
               onSendChat(text);
             }}
           />
@@ -793,8 +707,6 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
               {!isOnlineMultiplayer && (
                 <button
                   onClick={() => {
-                    setMatchRewardRecorded(false);
-                    setMatchReward(null);
                     onRestartMatch();
                   }}
                   className="flex-1 py-3 sm:py-3.5 px-4 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 text-stone-950 font-black text-xs sm:text-base rounded-2xl shadow-xl transition-all"

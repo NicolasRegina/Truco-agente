@@ -349,148 +349,58 @@ export class ProfileService {
     };
   }
 
-  public static healOrRestorePlayer(payload: {
-    deviceToken: string;
-    playerName?: string;
-    coins?: number;
-    coinsEarnedToday?: number;
-    unlockedItems?: string[];
-    equippedTitle?: string;
-    equippedBorder?: string;
-    equippedMate?: string;
-    equippedCardBack?: string;
-    missions?: Array<{ id: string; progress?: number; target?: number; completed?: boolean; claimed?: boolean }>;
-  }): { success: boolean; profile: PlayerProfileDTO } {
-    const {
-      deviceToken,
-      playerName,
-      coins,
-      coinsEarnedToday,
-      unlockedItems,
-      equippedTitle,
-      equippedBorder,
-      equippedMate,
-      equippedCardBack,
-      missions
-    } = payload;
-
+  public static claimDailyLoginBonus(
+    deviceToken: string
+  ): { awarded: boolean; coins: number; streak: number; profile: PlayerProfileDTO } {
     return withImmediateTransaction((db) => {
+      const player = this.ensurePlayer(deviceToken);
       const today = getTodayDateString();
-      const player = this.ensurePlayer(deviceToken, playerName);
 
-      // Current DB values
-      const currentCoins = Number(player.coins || 0);
-      let currentUnlocked: string[] = [];
-      try {
-        currentUnlocked = JSON.parse(player.unlocked_items || '[]');
-      } catch {
-        currentUnlocked = ['mate_calabaza', 'title_novato', 'border_default', 'card_clasico'];
+      if (player.daily_login_date === today) {
+        return {
+          awarded: false,
+          coins: 0,
+          streak: Math.max(1, Number(player.daily_login_streak || 1)),
+          profile: this.getProfile(deviceToken)
+        };
       }
 
-      // Merge coins: preserve whichever is higher, with sanity maximum limit (500) to prevent tampering
-      const MAX_HEAL_COINS = 500;
-      const incomingCoins = typeof coins === 'number' && !isNaN(coins) && coins >= 0 ? Math.floor(coins) : 0;
-      const safeIncomingCoins = Math.min(incomingCoins, MAX_HEAL_COINS);
-      const finalCoins = Math.max(currentCoins, safeIncomingCoins);
-
-      // Merge coins earned today (capped to daily max 20)
-      const currentEarnedToday = Number(player.coins_earned_today || 0);
-      const incomingEarnedToday = typeof coinsEarnedToday === 'number' && !isNaN(coinsEarnedToday) && coinsEarnedToday >= 0 ? Math.floor(coinsEarnedToday) : 0;
-      const finalEarnedToday = Math.min(20, Math.max(currentEarnedToday, incomingEarnedToday));
-
-      // Merge unlocked items: union of both, validated against actual store catalog
-      const validCatalogIds = new Set(Object.keys(STORE_CATALOG));
-      const incomingUnlocked = Array.isArray(unlockedItems)
-        ? unlockedItems.filter(id => typeof id === 'string' && validCatalogIds.has(id))
-        : [];
-      const mergedUnlocked = Array.from(new Set([...currentUnlocked, ...incomingUnlocked]));
-
-      // Player name: prioritize incoming if not generic fallback
-      const trimmedName = (playerName || '').trim();
-      const finalName = (trimmedName && trimmedName !== 'Gaucho' && trimmedName !== 'Leo Messi' && trimmedName !== 'Jugador 1')
-        ? trimmedName
-        : (player.player_name && player.player_name !== 'Leo Messi' ? player.player_name : 'Nico');
-
-      // Equipped items: validate they belong to unlocked items
-      let finalTitle = player.equipped_title;
-      if (equippedTitle) {
-        const matchItem = Object.values(STORE_CATALOG).find(i => i.category === 'title' && i.name === equippedTitle);
-        if (matchItem && mergedUnlocked.includes(matchItem.id)) {
-          finalTitle = equippedTitle;
+      let streak = 1;
+      const lastClaimDate: string | null = player.daily_login_date || null;
+      if (lastClaimDate && /^\d{4}-\d{2}-\d{2}$/.test(lastClaimDate)) {
+        const [y1, m1, d1] = lastClaimDate.split('-').map(Number);
+        const [y2, m2, d2] = today.split('-').map(Number);
+        const diffDays = Math.round(
+          (Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / (1000 * 60 * 60 * 24)
+        );
+        if (diffDays === 1) {
+          streak = Number(player.daily_login_streak || 0) + 1;
         }
       }
 
-      let finalBorder = player.equipped_border;
-      if (equippedBorder) {
-        const fullId = `border_${equippedBorder}`;
-        if (mergedUnlocked.includes(fullId) || equippedBorder === 'default') {
-          finalBorder = equippedBorder;
-        }
-      }
-
-      let finalMate = player.equipped_mate;
-      if (equippedMate) {
-        const fullId = `mate_${equippedMate}`;
-        if (mergedUnlocked.includes(fullId) || equippedMate === 'calabaza') {
-          finalMate = equippedMate;
-        }
-      }
-
-      let finalCardBack = player.equipped_card_back;
-      if (equippedCardBack) {
-        const fullId = `card_${equippedCardBack}`;
-        if (mergedUnlocked.includes(fullId) || equippedCardBack === 'clasico') {
-          finalCardBack = equippedCardBack;
-        }
-      }
-
-      db.prepare(`
+      const rewardCoins = streak >= 5 ? 3 : 2;
+      const updateRes = db.prepare(`
         UPDATE players
-        SET player_name = ?,
-            coins = ?,
-            coins_earned_today = ?,
-            unlocked_items = ?,
-            equipped_title = ?,
-            equipped_border = ?,
-            equipped_mate = ?,
-            equipped_card_back = ?,
+        SET coins = coins + ?,
+            daily_login_date = ?,
+            daily_login_streak = ?,
             updated_at = ?
-        WHERE device_token = ?
-      `).run(
-        finalName,
-        finalCoins,
-        finalEarnedToday,
-        JSON.stringify(mergedUnlocked),
-        finalTitle,
-        finalBorder,
-        finalMate,
-        finalCardBack,
-        Date.now(),
-        deviceToken
-      );
+        WHERE device_token = ? AND (daily_login_date IS NULL OR daily_login_date != ?)
+      `).run(rewardCoins, today, streak, Date.now(), deviceToken, today);
 
-      // Merge missions progress/claimed if provided for today
-      if (Array.isArray(missions)) {
-        for (const m of missions) {
-          if (!m || !m.id) continue;
-          const target = typeof m.target === 'number' ? m.target : 1;
-          const progress = typeof m.progress === 'number' ? m.progress : 0;
-          const completed = m.completed ? 1 : 0;
-          const claimed = m.claimed ? 1 : 0;
-
-          db.prepare(`
-            INSERT INTO player_missions (device_token, date, mission_id, progress, target, completed, claimed)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(device_token, date, mission_id) DO UPDATE SET
-              progress = MAX(player_missions.progress, excluded.progress),
-              completed = MAX(player_missions.completed, excluded.completed),
-              claimed = MAX(player_missions.claimed, excluded.claimed)
-          `).run(deviceToken, today, m.id, progress, target, completed, claimed);
-        }
+      if (Number(updateRes.changes) !== 1) {
+        return {
+          awarded: false,
+          coins: 0,
+          streak: Math.max(1, Number(player.daily_login_streak || 1)),
+          profile: this.getProfile(deviceToken)
+        };
       }
 
       return {
-        success: true,
+        awarded: true,
+        coins: rewardCoins,
+        streak,
         profile: this.getProfile(deviceToken)
       };
     });
@@ -582,12 +492,17 @@ export class ProfileService {
 
   public static recordEvent(
     deviceToken: string,
-    eventKey: string,
-    count: number = 1
-  ): { profile: PlayerProfileDTO } {
+    eventKey: string
+  ): { profile: PlayerProfileDTO; progressed: boolean } {
+    const validEventKeys = new Set(MISSIONS_POOL.map(m => m.eventKey));
+    if (!validEventKeys.has(eventKey)) {
+      return { profile: this.getProfile(deviceToken), progressed: false };
+    }
+
     return withImmediateTransaction((db) => {
       this.ensurePlayer(deviceToken);
       const today = getTodayDateString();
+      let progressed = false;
 
       const rawMissions = db.prepare(`
         SELECT pm.*
@@ -598,17 +513,18 @@ export class ProfileService {
       for (const rm of rawMissions) {
         const def = MISSIONS_POOL.find(m => m.id === rm.mission_id);
         if (def && def.eventKey === eventKey) {
-          const newProgress = Math.min(rm.target, rm.progress + count);
+          const newProgress = Math.min(rm.target, rm.progress + 1);
           const isDone = newProgress >= rm.target ? 1 : 0;
           db.prepare(`
             UPDATE player_missions
             SET progress = ?, completed = ?
             WHERE device_token = ? AND date = ? AND mission_id = ?
           `).run(newProgress, isDone, deviceToken, today, rm.mission_id);
+          progressed = true;
         }
       }
 
-      return { profile: this.getProfile(deviceToken) };
+      return { profile: this.getProfile(deviceToken), progressed };
     });
   }
 

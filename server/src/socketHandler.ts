@@ -42,7 +42,7 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
 
       switch (msg.type) {
         case 'FIND_MATCH': {
-          const { playerName, config } = msg.payload || {};
+          const { playerName, config, deviceToken } = msg.payload || {};
           const safeConfig = {
             maxScore: config?.maxScore === 15 ? 15 : 30,
             withFlor: Boolean(config?.withFlor),
@@ -50,7 +50,7 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
             p2Name: 'Esperando...'
           };
 
-          roomManager.findMatch(playerName, safeConfig as any, ws);
+          roomManager.findMatch(playerName, safeConfig as any, ws, deviceToken);
           break;
         }
 
@@ -60,7 +60,7 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
         }
 
         case 'CREATE_ROOM': {
-          const { playerName, config } = msg.payload || {};
+          const { playerName, config, deviceToken } = msg.payload || {};
           const safeConfig = {
             maxScore: config?.maxScore === 15 ? 15 : 30,
             withFlor: Boolean(config?.withFlor),
@@ -68,7 +68,7 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
             p2Name: 'Esperando...'
           };
 
-          const { room, token } = roomManager.createRoom(playerName, safeConfig as any, ws);
+          const { room, token } = roomManager.createRoom(playerName, safeConfig as any, ws, true, deviceToken);
 
           roomManager.send(ws, {
             type: 'ROOM_CREATED',
@@ -84,7 +84,7 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
         }
 
         case 'JOIN_ROOM': {
-          const { roomId, playerName } = msg.payload || {};
+          const { roomId, playerName, deviceToken } = msg.payload || {};
           if (!roomId || typeof roomId !== 'string') {
             roomManager.send(ws, {
               type: 'ERROR',
@@ -93,7 +93,7 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
             return;
           }
 
-          const result = roomManager.joinRoom(roomId.trim(), playerName, ws);
+          const result = roomManager.joinRoom(roomId.trim(), playerName, ws, deviceToken);
           if (!result) {
             roomManager.send(ws, {
               type: 'ERROR',
@@ -120,7 +120,7 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
         }
 
         case 'RECONNECT': {
-          const { roomId, playerId, token } = msg.payload || {};
+          const { roomId, playerId, token, deviceToken } = msg.payload || {};
           if (!roomId || !playerId || !token) {
             roomManager.send(ws, {
               type: 'ERROR',
@@ -129,7 +129,7 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
             return;
           }
 
-          const room = roomManager.reconnect(roomId, playerId, token, ws);
+          const room = roomManager.reconnect(roomId, playerId, token, ws, deviceToken);
           if (!room) {
             roomManager.send(ws, {
               type: 'ERROR',
@@ -222,6 +222,26 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
 
           const senderName = session.role === 'p1' ? session.room.p1.name : (session.room.p2?.name || 'P2');
           roomManager.broadcastChat(session.room, senderName, cleanText);
+          roomManager.recordSocialEvent(session.room, session.role, 'send_emote');
+          break;
+        }
+
+        case 'DRINK_MATE': {
+          const session = roomManager.getSessionBySocket(ws);
+          if (!session) return;
+
+          const now = Date.now();
+          const mateCooldownUntil: number = (ws as any)._mateCooldownUntil || 0;
+          if (now < mateCooldownUntil) {
+            roomManager.send(ws, {
+              type: 'ERROR',
+              payload: { message: 'Esperá un momento antes de cebar otro mate.' }
+            });
+            return;
+          }
+          (ws as any)._mateCooldownUntil = now + 3000;
+
+          roomManager.recordSocialEvent(session.room, session.role, 'drink_mate');
           break;
         }
 

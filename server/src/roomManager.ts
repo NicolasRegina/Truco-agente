@@ -1,5 +1,6 @@
 import {
   applyAction,
+  calculateEnvido,
   canPlayCovered,
   Card,
   CardValue,
@@ -15,11 +16,13 @@ import {
 import { WebSocket } from 'ws';
 import { ServerMessage } from './protocol';
 import { generateRoomId as createRoomId, generateReconnectToken } from './cryptoTokens';
+import { ProfileService } from './profileService';
 
 export interface PlayerSession {
   id: PlayerId;
   name: string;
   token: string;
+  deviceToken?: string;
   socket?: WebSocket;
   connected: boolean;
   disconnectTimeout?: NodeJS.Timeout;
@@ -37,6 +40,7 @@ export interface GameRoom {
   turnTimer?: NodeJS.Timeout;
   turnExpiresAt?: number;
   endedAt?: number;
+  rewardsAwarded?: boolean;
 }
 
 const TURN_TIMEOUT_MS = 30000; // 30s per turn
@@ -49,6 +53,7 @@ export interface QueuedPlayer {
   playerName: string;
   config: MatchConfig;
   joinedAt: number;
+  deviceToken?: string;
 }
 
 export class RoomManager {
@@ -67,11 +72,24 @@ export class RoomManager {
     this.closeAllRooms();
   }
 
-  public findMatch(playerName: string, config: MatchConfig, socket: WebSocket): { matched: boolean; room?: GameRoom } {
+  private resolveDeviceToken(rawToken?: unknown): string | undefined {
+    if (typeof rawToken !== 'string') return undefined;
+    const trimmed = rawToken.trim();
+    if (!trimmed) return undefined;
+    return ProfileService.hasPlayer(trimmed) ? trimmed : undefined;
+  }
+
+  public findMatch(
+    playerName: string,
+    config: MatchConfig,
+    socket: WebSocket,
+    rawDeviceToken?: string
+  ): { matched: boolean; room?: GameRoom } {
     // Clean queue of disconnected sockets
     this.matchmakingQueue = this.matchmakingQueue.filter(
       q => q.socket.readyState === WebSocket.OPEN && q.socket !== socket
     );
+    const deviceToken = this.resolveDeviceToken(rawDeviceToken);
 
     if (this.matchmakingQueue.length > 0) {
       const waiting = this.matchmakingQueue.shift()!;
@@ -84,8 +102,8 @@ export class RoomManager {
         isPrivate: false
       };
 
-      const { room, token: p1Token } = this.createRoom(waiting.playerName, matchConfig, waiting.socket, false);
-      const joinRes = this.joinRoom(room.id, playerName, socket);
+      const { room, token: p1Token } = this.createRoom(waiting.playerName, matchConfig, waiting.socket, false, waiting.deviceToken);
+      const joinRes = this.joinRoom(room.id, playerName, socket, deviceToken);
 
       (waiting.socket as any).currentRoomId = room.id;
       (waiting.socket as any).currentRole = 'p1';
@@ -127,7 +145,8 @@ export class RoomManager {
         socket,
         playerName: (playerName || 'Jugador 1').slice(0, 20),
         config: { ...config, isPrivate: false },
-        joinedAt: Date.now()
+        joinedAt: Date.now(),
+        deviceToken
       });
 
       this.send(socket, {
@@ -143,9 +162,16 @@ export class RoomManager {
     this.matchmakingQueue = this.matchmakingQueue.filter(q => q.socket !== socket);
   }
 
-  public createRoom(p1Name: string, config: MatchConfig, socket: WebSocket, isPrivate = true): { room: GameRoom; token: string } {
+  public createRoom(
+    p1Name: string,
+    config: MatchConfig,
+    socket: WebSocket,
+    isPrivate = true,
+    rawDeviceToken?: string
+  ): { room: GameRoom; token: string } {
     const roomId = this.generateRoomId();
     const token = this.generateToken();
+    const deviceToken = this.resolveDeviceToken(rawDeviceToken);
 
     const roomConfig: MatchConfig = {
       ...config,
@@ -161,6 +187,7 @@ export class RoomManager {
         id: 'p1',
         name: (p1Name || 'Jugador 1').slice(0, 20),
         token,
+        deviceToken,
         socket,
         connected: true
       },
@@ -174,16 +201,23 @@ export class RoomManager {
     return { room, token };
   }
 
-  public joinRoom(roomId: string, p2Name: string, socket: WebSocket): { room: GameRoom; token: string; playerId: PlayerId } | null {
+  public joinRoom(
+    roomId: string,
+    p2Name: string,
+    socket: WebSocket,
+    rawDeviceToken?: string
+  ): { room: GameRoom; token: string; playerId: PlayerId } | null {
     const room = this.rooms.get(roomId.toUpperCase());
     if (!room) return null;
 
     if (!room.p2) {
       const token = this.generateToken();
+      const deviceToken = this.resolveDeviceToken(rawDeviceToken);
       room.p2 = {
         id: 'p2',
         name: (p2Name || 'Jugador 2').slice(0, 20),
         token,
+        deviceToken,
         socket,
         connected: true
       };
@@ -211,12 +245,22 @@ export class RoomManager {
     delete (socket as any).currentRole;
   }
 
-  public reconnect(roomId: string, playerId: PlayerId, token: string, socket: WebSocket): GameRoom | null {
+  public reconnect(
+    roomId: string,
+    playerId: PlayerId,
+    token: string,
+    socket: WebSocket,
+    rawDeviceToken?: string
+  ): GameRoom | null {
     const room = this.rooms.get(roomId.toUpperCase());
     if (!room) return null;
 
     const player = playerId === 'p1' ? room.p1 : room.p2;
     if (!player || player.token !== token) return null;
+
+    if (!player.deviceToken) {
+      player.deviceToken = this.resolveDeviceToken(rawDeviceToken);
+    }
 
     if (player.disconnectTimeout) {
       clearTimeout(player.disconnectTimeout);
@@ -298,6 +342,7 @@ export class RoomManager {
       });
       this.clearTurnTimer(room);
       this.broadcastState(room);
+      this.awardMatchRewards(room);
     }
 
     // Clean up room if other player is not connected
@@ -411,11 +456,71 @@ export class RoomManager {
         });
         this.clearTurnTimer(room);
         this.broadcastState(room);
+        this.awardMatchRewards(room);
       }
       if (!room.p1.connected && (!room.p2 || !room.p2.connected)) {
         this.deleteRoom(room.id);
       }
     }, DISCONNECT_GRACE_MS);
+  }
+
+  private creditPublicEvent(room: GameRoom, playerId: PlayerId, eventKey: string): void {
+    if (room.config.isPrivate || !room.gameState) return;
+    const player = playerId === 'p1' ? room.p1 : room.p2;
+    if (!player?.deviceToken || !ProfileService.hasPlayer(player.deviceToken)) return;
+
+    const res = ProfileService.recordEvent(player.deviceToken, eventKey);
+    if (res.progressed && player.socket && player.connected) {
+      this.send(player.socket, {
+        type: 'PROFILE_UPDATED',
+        payload: { profile: res.profile }
+      });
+    }
+  }
+
+  public recordSocialEvent(room: GameRoom, playerId: PlayerId, eventKey: 'send_emote' | 'drink_mate'): void {
+    if (room.config.isPrivate || !room.gameState || room.gameState.matchWinner) return;
+    this.creditPublicEvent(room, playerId, eventKey);
+  }
+
+  private awardMatchRewards(room: GameRoom): void {
+    if (room.rewardsAwarded || !room.gameState?.matchWinner) return;
+    room.rewardsAwarded = true;
+
+    const isPrivate = Boolean(room.config.isPrivate);
+    const isForfeit = Boolean(room.gameState.forfeitWinner);
+    const totalPointsScored = (room.gameState.score.p1 || 0) + (room.gameState.score.p2 || 0);
+    const matchEndEvents = !isPrivate
+      ? [
+          'hard_or_online_match',
+          ...(room.config.maxScore === 15 || room.config.withFlor ? ['custom_game'] : [])
+        ]
+      : [];
+
+    for (const session of [room.p1, room.p2]) {
+      if (!session?.deviceToken || !ProfileService.hasPlayer(session.deviceToken)) continue;
+      const won = room.gameState.matchWinner === session.id;
+      const res = ProfileService.recordMatchResult(session.deviceToken, won, matchEndEvents, {
+        isPrivateRoom: isPrivate,
+        isForfeit,
+        totalPointsScored
+      });
+      if (session.socket && session.connected) {
+        this.send(session.socket, {
+          type: 'MATCH_REWARD',
+          payload: {
+            coinsEarned: res.coinsEarned,
+            capped: res.capped,
+            reason: res.reason,
+            profile: res.profile
+          }
+        });
+        this.send(session.socket, {
+          type: 'PROFILE_UPDATED',
+          payload: { profile: res.profile }
+        });
+      }
+    }
   }
 
   public executeAction(roomId: string, playerId: PlayerId, action: GameAction): { success: boolean; error?: string } {
@@ -462,11 +567,45 @@ export class RoomManager {
     }
 
     try {
-      room.gameState = applyAction(room.gameState, authoritativeAction);
+      const prevState = room.gameState;
+      const nextState = applyAction(prevState, authoritativeAction);
+      room.gameState = nextState;
       room.lastActivity = Date.now();
 
-      if (room.gameState.phase === 'hand_ended' || room.gameState.phase === 'match_ended') {
-        if (room.gameState.phase === 'match_ended') {
+      if (!room.config.isPrivate) {
+        if (authoritativeAction.type === 'CALL_RETRUCO' || authoritativeAction.type === 'CALL_VALE_CUATRO') {
+          this.creditPublicEvent(room, playerId, 'call_retruco');
+        }
+        if (
+          authoritativeAction.type === 'QUIERO' &&
+          prevState.phase === 'envido_pending' &&
+          prevState.envido.currentCall === 'falta_envido'
+        ) {
+          this.creditPublicEvent(room, playerId, 'accept_falta_envido');
+        }
+        if (!prevState.envido.isResolved && nextState.envido.isResolved && nextState.envido.winner) {
+          this.creditPublicEvent(room, nextState.envido.winner, 'win_envido');
+        }
+        if (
+          prevState.phase !== 'hand_ended' &&
+          prevState.phase !== 'match_ended' &&
+          (nextState.phase === 'hand_ended' || nextState.phase === 'match_ended') &&
+          !nextState.forfeitWinner
+        ) {
+          for (const pid of ['p1', 'p2'] as PlayerId[]) {
+            const fullHand = [...nextState.hands[pid], ...nextState.playedCards[pid]];
+            if (fullHand.length === 3 && calculateEnvido(fullHand) >= 28) {
+              this.creditPublicEvent(room, pid, 'high_envido');
+            }
+          }
+          if (nextState.handWinner && nextState.playedCards[nextState.handWinner].some(c => c.isCovered)) {
+            this.creditPublicEvent(room, nextState.handWinner, 'win_covered_card');
+          }
+        }
+      }
+
+      if (nextState.phase === 'hand_ended' || nextState.phase === 'match_ended') {
+        if (nextState.phase === 'match_ended') {
           room.endedAt = room.endedAt ?? Date.now();
         }
         this.clearTurnTimer(room);
@@ -475,6 +614,9 @@ export class RoomManager {
       }
 
       this.broadcastState(room);
+      if (nextState.phase === 'match_ended') {
+        this.awardMatchRewards(room);
+      }
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err.message || 'Jugada inválida' };
@@ -526,6 +668,9 @@ export class RoomManager {
           }
           this.clearTurnTimer(room);
           this.broadcastState(room);
+          if (room.gameState.phase === 'match_ended') {
+            this.awardMatchRewards(room);
+          }
         } catch (e) {
           console.error('Error handling turn timeout fold', e);
         }

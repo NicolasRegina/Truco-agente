@@ -46,12 +46,14 @@ export const App: React.FC = () => {
     isWaitingForOpponent,
     isSearchingMatch,
     opponentDisconnected,
+    matchReward,
     cancelMatchmaking,
     handleLeaveRoom,
     dispatchAction,
     handleNextHand,
     handleRestartMatch,
-    handleSendChat
+    handleSendChat,
+    handleDrinkMate
   } = useGameEngine({
     mode: gameMode,
     config,
@@ -249,6 +251,8 @@ export const App: React.FC = () => {
       onBackToLobby={handleBackToLobby}
       onLeaveRoom={handleLeaveRoom}
       onSendChat={handleSendChat}
+      onDrinkMate={handleDrinkMate}
+      onlineMatchReward={matchReward}
       isOnlineMultiplayer={gameMode === 'online'}
       opponentDisconnected={opponentDisconnected}
       roomId={serverRoomId || onlineRoomId}

@@ -120,19 +120,6 @@ function createDefaultFallbackProfile(deviceToken: string): PlayerProfile {
   };
 }
 
-const EVENT_TO_MISSION_ID: Record<string, string> = {
-  custom_game: 'mesa_a_medida',
-  play_match: 'encuentro_pulperia',
-  hard_or_online_match: 'duelo_gaucho',
-  win_envido: 'tanto_bravo',
-  high_envido: 'envido_primero',
-  accept_falta_envido: 'coraje_criollo',
-  call_retruco: 'retruco_al_pecho',
-  win_covered_card: 'arte_del_engano',
-  drink_mate: 'cebate_otro',
-  send_emote: 'picardia_criolla'
-};
-
 class ProfileClientService {
   private listeners: Set<ProfileListener> = new Set();
   private currentProfile: PlayerProfile;
@@ -220,37 +207,12 @@ class ProfileClientService {
     return this.currentProfile;
   }
 
-  public async healServer(profileToSync?: PlayerProfile): Promise<PlayerProfile | null> {
-    try {
-      const token = await this.ensureSession(profileToSync?.playerName || this.currentProfile.playerName);
-      if (!token) return null;
-      const p = profileToSync || this.currentProfile;
-      const res = await fetch(`${SERVER_URL}/api/profile/heal`, {
-        method: 'POST',
-        headers: this.getAuthHeaders(true),
-        body: JSON.stringify({
-          playerName: p.playerName,
-          coins: p.coins,
-          coinsEarnedToday: p.coinsEarnedToday,
-          unlockedItems: p.unlockedItems,
-          equippedTitle: p.equippedTitle,
-          equippedBorder: p.equippedBorder,
-          equippedMate: p.equippedMate,
-          equippedCardBack: p.equippedCardBack,
-          missions: p.missions
-        })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success && data.profile) {
-          this.setAndBroadcast(data.profile);
-          return data.profile;
-        }
-      }
-    } catch (e) {
-      console.warn('Could not heal server profile, keeping local cache', e);
-    }
-    return null;
+  public getDeviceToken(): string | null {
+    return this.token;
+  }
+
+  public applyServerProfile(profile: PlayerProfile): void {
+    this.setAndBroadcast(profile);
   }
 
   public async refresh(): Promise<PlayerProfile> {
@@ -261,7 +223,7 @@ class ProfileClientService {
         return this.currentProfile;
       }
 
-      let res = await fetch(`${SERVER_URL}/api/profile?name=${encodeURIComponent(savedName)}`, {
+      const res = await fetch(`${SERVER_URL}/api/profile?name=${encodeURIComponent(savedName)}`, {
         headers: this.getAuthHeaders()
       });
 
@@ -276,48 +238,9 @@ class ProfileClientService {
 
       if (res.ok) {
         const serverData: PlayerProfile = await res.json();
-
-        // Check if server lost progress (e.g. backend redeployed on Render with ephemeral disk)
-        const localCoins = Number(this.currentProfile.coins || 0);
-        const serverCoins = Number(serverData.coins || 0);
-        const localUnlocked = new Set(this.currentProfile.unlockedItems || []);
-        const serverUnlocked = new Set(serverData.unlockedItems || []);
-        const hasMissingUnlocked = [...localUnlocked].some(item => !serverUnlocked.has(item));
-        const serverLostProgress = (localCoins > serverCoins) || hasMissingUnlocked;
-
-        // Determine clean nickname (ignore accidental default fallbacks)
         const cleanSavedName = (savedName && savedName !== 'Gaucho' && savedName !== 'Leo Messi' && savedName !== 'Jugador 1') ? savedName : '';
         const effectiveName = cleanSavedName || (serverData.playerName && serverData.playerName !== 'Leo Messi' && serverData.playerName !== 'Gaucho' ? serverData.playerName : (this.currentProfile.playerName || 'Nico'));
 
-        if (serverLostProgress) {
-          console.warn('[ProfileService] Servidor con progreso inferior al local detectado (posible reinicio de Render). Curando servidor...');
-          const mergedUnlocked = Array.from(new Set([...(this.currentProfile.unlockedItems || []), ...(serverData.unlockedItems || [])]));
-          const mergedCoins = Math.max(localCoins, serverCoins);
-          const mergedEarnedToday = Math.max(this.currentProfile.coinsEarnedToday || 0, serverData.coinsEarnedToday || 0);
-
-          const healedProfile: PlayerProfile = {
-            ...serverData,
-            playerName: effectiveName,
-            coins: mergedCoins,
-            coinsEarnedToday: mergedEarnedToday,
-            unlockedItems: mergedUnlocked,
-            equippedTitle: (this.currentProfile.equippedTitle && mergedUnlocked.includes(this.currentProfile.equippedTitle)) ? this.currentProfile.equippedTitle : serverData.equippedTitle,
-            equippedBorder: (this.currentProfile.equippedBorder && mergedUnlocked.includes(this.currentProfile.equippedBorder)) ? this.currentProfile.equippedBorder : serverData.equippedBorder,
-            equippedMate: (this.currentProfile.equippedMate && mergedUnlocked.includes(this.currentProfile.equippedMate)) ? this.currentProfile.equippedMate : serverData.equippedMate,
-            equippedCardBack: (this.currentProfile.equippedCardBack && mergedUnlocked.includes(this.currentProfile.equippedCardBack)) ? this.currentProfile.equippedCardBack : serverData.equippedCardBack,
-          };
-
-          if (typeof localStorage !== 'undefined' && effectiveName) {
-            localStorage.setItem('truco_saved_player_name', effectiveName);
-          }
-
-          this.setAndBroadcast(healedProfile);
-          // Heal the server asynchronously
-          this.healServer(healedProfile).catch(() => {});
-          return healedProfile;
-        }
-
-        // Server has equal or greater progress: accept it, but preserve valid saved player name
         if (effectiveName) {
           serverData.playerName = effectiveName;
           if (typeof localStorage !== 'undefined') {
@@ -332,132 +255,6 @@ class ProfileClientService {
       console.warn('Could not refresh profile from server, using local cache / offline fallback', e);
     }
     return this.currentProfile;
-  }
-
-  public async recordEvent(eventKey: string, count: number = 1): Promise<void> {
-    // 1. Optimistically advance matching mission locally
-    const missionId = EVENT_TO_MISSION_ID[eventKey];
-    if (missionId && this.currentProfile.missions) {
-      let changed = false;
-      const updatedMissions = this.currentProfile.missions.map(m => {
-        if (m.id === missionId && !m.completed) {
-          changed = true;
-          const newProgress = Math.min(m.target, m.progress + count);
-          return {
-            ...m,
-            progress: newProgress,
-            completed: newProgress >= m.target
-          };
-        }
-        return m;
-      });
-      if (changed) {
-        this.setAndBroadcast({
-          ...this.currentProfile,
-          missions: updatedMissions
-        });
-      }
-    }
-
-    // 2. Persist to server if online
-    try {
-      const token = await this.ensureSession();
-      if (!token) return;
-      const res = await fetch(`${SERVER_URL}/api/profile/record-event`, {
-        method: 'POST',
-        headers: this.getAuthHeaders(true),
-        body: JSON.stringify({
-          eventKey,
-          count
-        })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.profile) {
-          this.setAndBroadcast(data.profile);
-        }
-      }
-    } catch {
-      // Offline fallback: already updated optimistically above
-    }
-  }
-
-  public async recordMatch(
-    won: boolean,
-    matchEvents: string[] = [],
-    options?: {
-      isPrivateRoom?: boolean;
-      isForfeit?: boolean;
-      totalPointsScored?: number;
-    }
-  ): Promise<{ coinsEarned: number; capped: boolean } | null> {
-    const isPrivate = Boolean(options?.isPrivateRoom);
-    const isEarlyForfeit = Boolean(options?.isForfeit && (options?.totalPointsScored ?? 0) < 5);
-
-    try {
-      const token = await this.ensureSession();
-      if (!token) return null;
-      const res = await fetch(`${SERVER_URL}/api/profile/match-result`, {
-        method: 'POST',
-        headers: this.getAuthHeaders(true),
-        body: JSON.stringify({
-          won,
-          matchEvents,
-          isPrivateRoom: isPrivate,
-          isForfeit: Boolean(options?.isForfeit),
-          totalPointsScored: options?.totalPointsScored ?? 0
-        })
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        this.setAndBroadcast(data.profile);
-        return { coinsEarned: data.coinsEarned, capped: data.capped };
-      }
-    } catch (e) {
-      console.warn('Recording match result locally (offline mode):', e);
-      if (isPrivate || isEarlyForfeit) {
-        return { coinsEarned: 0, capped: false };
-      }
-
-      const earn = won ? 2 : 1;
-      const available = Math.max(0, this.currentProfile.dailyCapRemaining);
-      const coinsEarned = Math.min(earn, available);
-      const newCoins = this.currentProfile.coins + coinsEarned;
-      const newCap = available - coinsEarned;
-
-      const eventCounts: Record<string, number> = {};
-      for (const ev of matchEvents) {
-        eventCounts[ev] = (eventCounts[ev] || 0) + 1;
-      }
-      eventCounts['play_match'] = Math.max(1, eventCounts['play_match'] || 0);
-
-      const updatedMissions = (this.currentProfile.missions || []).map(m => {
-        for (const [ev, mId] of Object.entries(EVENT_TO_MISSION_ID)) {
-          if (m.id === mId && eventCounts[ev] && !m.completed) {
-            const inc = eventCounts[ev];
-            const newProgress = Math.min(m.target, m.progress + inc);
-            return {
-              ...m,
-              progress: newProgress,
-              completed: newProgress >= m.target
-            };
-          }
-        }
-        return m;
-      });
-
-      const updated = {
-        ...this.currentProfile,
-        coins: newCoins,
-        dailyCapRemaining: newCap,
-        coinsEarnedToday: this.currentProfile.coinsEarnedToday + coinsEarned,
-        missions: updatedMissions
-      };
-      this.setAndBroadcast(updated);
-      return { coinsEarned, capped: earn > available };
-    }
-    return null;
   }
 
   public async claimMission(missionId: string): Promise<boolean> {
@@ -698,54 +495,31 @@ class ProfileClientService {
     return { success: false, error: 'No se pudo completar la operación' };
   }
 
-  public claimDailyLoginBonus(): { awarded: boolean; coins: number; streak: number } {
-    if (typeof localStorage === 'undefined') {
-      return { awarded: false, coins: 0, streak: 1 };
-    }
-
-    // Use local calendar date (YYYY-MM-DD) so day boundaries align with local midnight
-    const now = new Date();
-    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const lastClaimDate = localStorage.getItem('truco_daily_login_date');
-
-    if (lastClaimDate === todayStr) {
-      const currentStreak = parseInt(localStorage.getItem('truco_daily_login_streak') || '1', 10);
-      return { awarded: false, coins: 0, streak: currentStreak };
-    }
-
-    // Calculate calendar days difference using UTC midnight anchor (DST-safe)
-    let streak = 1;
-    if (lastClaimDate && /^\d{4}-\d{2}-\d{2}$/.test(lastClaimDate)) {
-      const [y1, m1, d1] = lastClaimDate.split('-').map(Number);
-      const [y2, m2, d2] = todayStr.split('-').map(Number);
-      const utc1 = Date.UTC(y1, m1 - 1, d1);
-      const utc2 = Date.UTC(y2, m2 - 1, d2);
-      const diffDays = Math.round((utc2 - utc1) / (1000 * 60 * 60 * 24));
-      const prevStreak = parseInt(localStorage.getItem('truco_daily_login_streak') || '0', 10);
-
-      if (diffDays === 1) {
-        // Consecutive day: advance streak
-        streak = prevStreak + 1;
-      } else {
-        // Skipped 2+ days (diffDays > 1) or clock glitch: strict reset back to 1!
-        streak = 1;
+  public async claimDailyLoginBonus(): Promise<{ awarded: boolean; coins: number; streak: number }> {
+    try {
+      const token = await this.ensureSession();
+      if (!token) {
+        return { awarded: false, coins: 0, streak: 0 };
       }
+      const res = await fetch(`${SERVER_URL}/api/profile/daily-bonus`, {
+        method: 'POST',
+        headers: this.getAuthHeaders(true)
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.profile) {
+          this.setAndBroadcast(data.profile);
+        }
+        return {
+          awarded: Boolean(data?.awarded),
+          coins: Number(data?.coins || 0),
+          streak: Number(data?.streak || 0)
+        };
+      }
+    } catch (e) {
+      console.warn('Could not claim daily login bonus from server', e);
     }
-
-    const rewardCoins = streak >= 5 ? 3 : 2;
-
-    localStorage.setItem('truco_daily_login_date', todayStr);
-    localStorage.setItem('truco_daily_login_streak', streak.toString());
-
-    const updated: PlayerProfile = {
-      ...this.currentProfile,
-      coins: (this.currentProfile.coins || 0) + rewardCoins
-    };
-
-    this.setAndBroadcast(updated);
-    this.healServer(updated).catch(() => {});
-
-    return { awarded: true, coins: rewardCoins, streak };
+    return { awarded: false, coins: 0, streak: 0 };
   }
 }
 

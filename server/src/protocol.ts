@@ -10,22 +10,32 @@ export type ClientMessageType =
   | 'START_GAME'
   | 'NEXT_HAND'
   | 'CHAT_MESSAGE'
+  | 'DRINK_MATE'
   | 'LEAVE_ROOM';
+
+export interface FindMatchPayload {
+  playerName: string;
+  config: MatchConfig;
+  deviceToken?: string;
+}
 
 export interface CreateRoomPayload {
   playerName: string;
   config: MatchConfig;
+  deviceToken?: string;
 }
 
 export interface JoinRoomPayload {
   roomId: string;
   playerName: string;
+  deviceToken?: string;
 }
 
 export interface ReconnectPayload {
   roomId: string;
   playerId: PlayerId;
   token: string;
+  deviceToken?: string;
 }
 
 export interface GameActionPayload {
@@ -51,7 +61,9 @@ export type ServerMessageType =
   | 'PLAYER_RECONNECTED'
   | 'CHAT_BROADCAST'
   | 'ERROR'
-  | 'TURN_TIMER';
+  | 'TURN_TIMER'
+  | 'MATCH_REWARD'
+  | 'PROFILE_UPDATED';
 
 export interface RoomJoinedPayload {
   roomId: string;

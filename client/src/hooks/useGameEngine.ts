@@ -12,6 +12,7 @@ import {
   loadPlayerStats,
   recordGameResult
 } from '@truco/core';
+import { profileService } from '../services/profileService';
 
 export interface UseGameEngineOptions {
   mode: 'ai' | 'local' | 'online';
@@ -44,6 +45,7 @@ export function useGameEngine({
   const [isSearchingMatch, setIsSearchingMatch] = useState(false);
   const [opponentDisconnected, setOpponentDisconnected] = useState(false);
   const [opponentGraceSeconds, setOpponentGraceSeconds] = useState(15);
+  const [matchReward, setMatchReward] = useState<{ coinsEarned: number; capped: boolean; reason?: string } | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
   // Sync activePlayerId with myPlayerId prop
@@ -58,6 +60,7 @@ export function useGameEngine({
       setIsWaitingForOpponent(false);
       setIsSearchingMatch(false);
       setOpponentDisconnected(false);
+      setMatchReward(null);
     }
   }, [mode, config.maxScore, config.withFlor, config.p1Name, config.p2Name]);
 
@@ -88,6 +91,8 @@ export function useGameEngine({
 
     ws.onopen = () => {
       setConnected(true);
+      setMatchReward(null);
+      const deviceToken = profileService.getDeviceToken() || undefined;
       if (isMatchmaking) {
         // Public Matchmaking Queue
         setIsSearchingMatch(true);
@@ -95,7 +100,7 @@ export function useGameEngine({
         ws.send(
           JSON.stringify({
             type: 'FIND_MATCH',
-            payload: { playerName: config.p1Name || 'Jugador 1', config }
+            payload: { playerName: config.p1Name || 'Jugador 1', config, deviceToken }
           })
         );
       } else if (roomId) {
@@ -105,7 +110,7 @@ export function useGameEngine({
         ws.send(
           JSON.stringify({
             type: 'JOIN_ROOM',
-            payload: { roomId, playerName: config.p2Name || 'Jugador 2' }
+            payload: { roomId, playerName: config.p2Name || 'Jugador 2', deviceToken }
           })
         );
       } else {
@@ -115,7 +120,7 @@ export function useGameEngine({
         ws.send(
           JSON.stringify({
             type: 'CREATE_ROOM',
-            payload: { playerName: config.p1Name || 'Jugador 1', config }
+            payload: { playerName: config.p1Name || 'Jugador 1', config, deviceToken }
           })
         );
       }
@@ -166,6 +171,19 @@ export function useGameEngine({
             ...prev,
             logs: [...prev.logs, { text: `${msg.payload.sender}: ${msg.payload.text}`, type: 'canto' }]
           }));
+        } else if (msg.type === 'MATCH_REWARD') {
+          setMatchReward({
+            coinsEarned: Number(msg.payload?.coinsEarned || 0),
+            capped: Boolean(msg.payload?.capped),
+            reason: msg.payload?.reason
+          });
+          if (msg.payload?.profile) {
+            profileService.applyServerProfile(msg.payload.profile);
+          }
+        } else if (msg.type === 'PROFILE_UPDATED') {
+          if (msg.payload?.profile) {
+            profileService.applyServerProfile(msg.payload.profile);
+          }
         } else if (msg.type === 'ERROR') {
           alert(`Error: ${msg.payload.message}`);
         }
@@ -282,6 +300,13 @@ export function useGameEngine({
     }
   }, [mode]);
 
+  // Drink Mate (authoritative social mission tracking in online public matches)
+  const handleDrinkMate = useCallback(() => {
+    if (mode === 'online' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'DRINK_MATE' }));
+    }
+  }, [mode]);
+
   return {
     gameState,
     activePlayerId,
@@ -291,11 +316,13 @@ export function useGameEngine({
     isSearchingMatch,
     opponentDisconnected,
     opponentGraceSeconds,
+    matchReward,
     cancelMatchmaking,
     handleLeaveRoom,
     dispatchAction,
     handleNextHand,
     handleRestartMatch,
-    handleSendChat
+    handleSendChat,
+    handleDrinkMate
   };
 }
