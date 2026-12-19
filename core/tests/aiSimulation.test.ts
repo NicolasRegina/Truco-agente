@@ -52,9 +52,21 @@ describe('Argentine Truco AI Simulation', () => {
           continue;
         }
 
-        // Invariant: in trick 0..2, played + remaining cards always equal 3 per player
+        // Invariant: in trick 0..2, valid trick index/size and unique 3 cards per player
+        expect(state.currentTrickIndex).toBeGreaterThanOrEqual(0);
+        expect(state.currentTrickIndex).toBeLessThanOrEqual(2);
+        for (const trick of state.tricks) {
+          expect(trick.cards.length).toBeLessThanOrEqual(2);
+        }
         expect(state.hands.p1.length + state.playedCards.p1.length).toBe(3);
         expect(state.hands.p2.length + state.playedCards.p2.length).toBe(3);
+        const allIds = [
+          ...state.hands.p1,
+          ...state.playedCards.p1,
+          ...state.hands.p2,
+          ...state.playedCards.p2
+        ].map(c => c.id);
+        expect(new Set(allIds).size).toBe(6);
 
         const currentBot = state.turn;
         const action = chooseBotAction(state, currentBot, { difficulty: diff, rng });

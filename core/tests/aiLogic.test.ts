@@ -71,18 +71,11 @@ describe('Ticket 5: Deterministic AI, Monte Carlo conditioning & Flor/Trick-3 lo
   });
 
   it('does not fold in truco_pending during trick 3 when bot already played 1 de Espada (empty hand)', () => {
-    const deck = () => [
-      createCard(4, 'copa'), createCard(1, 'basto'),   // T1: p2 wins
-      createCard(1, 'basto'), createCard(4, 'oro'),    // T2: p1 wins (unique id fix below)
-      createCard(1, 'espada'), createCard(7, 'oro')    // T3: p1 leads 1_espada -> empty hand!
-    ];
-    // Use distinct cards for T1 & T2
     const uniqueDeck = () => [
       createCard(4, 'copa'), createCard(7, 'espada'),  // T1: p2 wins
       createCard(2, 'basto'), createCard(4, 'oro'),    // T2: p1 wins
       createCard(1, 'espada'), createCard(7, 'oro')    // T3: p1 leads 1_espada -> empty hand!
     ];
-    void deck;
 
     let state = createInitialGameState({ maxScore: 30, withFlor: false }, uniqueDeck);
     // T1: p2 wins

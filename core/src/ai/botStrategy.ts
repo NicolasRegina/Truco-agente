@@ -198,9 +198,6 @@ export function chooseBotAction(
     if (odds.myValue >= 30 && available.includes('CALL_FALTA_ENVIDO')) {
       return { type: 'CALL_FALTA_ENVIDO', player: botPlayer };
     }
-    if (odds.myValue >= 29 && available.includes('CALL_REAL_ENVIDO')) {
-      return { type: 'CALL_REAL_ENVIDO', player: botPlayer };
-    }
     if (odds.myValue >= 28 && available.includes('CALL_ENVIDO')) {
       return { type: 'CALL_ENVIDO', player: botPlayer };
     }

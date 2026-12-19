@@ -230,23 +230,26 @@ export function getAvailableActions(state: GameState, player: PlayerId): ActionT
     if (state.truco.pendingLevel === 'truco') {
       actions.push('CALL_RETRUCO');
 
-      // "El envido está primero" / "La flor está primero": if Truco was called in 1st trick before resolved
+      // "El envido está primero": if Truco was called in 1st trick before resolved
       const isFirstTrick = state.currentTrickIndex === 0;
-      if (isFirstTrick && state.playedCards[player].length === 0) {
-        if (!state.envido.isResolved) {
-          actions.push('CALL_ENVIDO');
-          actions.push('CALL_REAL_ENVIDO');
-          actions.push('CALL_FALTA_ENVIDO');
-        }
-        if (state.config.withFlor && !state.flor.isResolved) {
-          const allPlayerCards = state.hands[player].concat(state.playedCards[player]);
-          if (hasFlor(allPlayerCards)) {
-            actions.push('CALL_FLOR');
-          }
-        }
+      if (isFirstTrick && state.playedCards[player].length === 0 && !state.envido.isResolved) {
+        actions.push('CALL_ENVIDO');
+        actions.push('CALL_REAL_ENVIDO');
+        actions.push('CALL_FALTA_ENVIDO');
       }
     } else if (state.truco.pendingLevel === 'retruco') {
       actions.push('CALL_VALE_CUATRO');
+    }
+
+    // "La flor está primero": valid in any truco_pending during 1st trick before playing a card
+    if (
+      state.currentTrickIndex === 0 &&
+      state.playedCards[player].length === 0 &&
+      state.config.withFlor &&
+      !state.flor.isResolved &&
+      hasFlor(state.hands[player].concat(state.playedCards[player]))
+    ) {
+      actions.push('CALL_FLOR');
     }
 
     actions.push('IRSE_AL_MAZO');
@@ -267,6 +270,15 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
 
   const addLog = (text: string, type: HandLogEntry['type'] = 'info') => {
     state.logs.push({ text, player, type });
+  };
+
+  const resolveFlorState = (winner: PlayerId, points: number) => {
+    state.score[winner] += points;
+    state.flor.isResolved = true;
+    state.flor.winner = winner;
+    state.flor.pointsAwarded = points;
+    state.flor.currentCall = null;
+    state.envido.isResolved = true; // Flor cancels envido
   };
 
   const resumeAfterChant = () => {
@@ -349,12 +361,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
         // If other player doesn't have flor, immediately award 3 points
         const otherAllCards = state.hands[other].concat(state.playedCards[other]);
         if (!hasFlor(otherAllCards)) {
-          state.score[player] += 3;
-          state.flor.isResolved = true;
-          state.flor.winner = player;
-          state.flor.pointsAwarded = 3;
-          state.flor.currentCall = null;
-          state.envido.isResolved = true; // Flor cancels envido
+          resolveFlorState(player, 3);
           addLog(`${pName} suma 3 puntos de Flor.`, 'score');
           if (!checkMatchWinner()) {
             resumeAfterChant();
@@ -441,12 +448,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
         const p2AllCards = state.hands.p2.concat(state.playedCards.p2);
         const res = compareFlor(p1AllCards, p2AllCards, state.mano);
 
-        state.score[res.winner] += stakes.acceptedPoints;
-        state.flor.isResolved = true;
-        state.flor.winner = res.winner;
-        state.flor.pointsAwarded = stakes.acceptedPoints;
-        state.flor.currentCall = null;
-        state.envido.isResolved = true;
+        resolveFlorState(res.winner, stakes.acceptedPoints);
 
         const wName = res.winner === 'p1' ? (state.config.p1Name || 'Jugador 1') : (state.config.p2Name || 'Jugador 2');
         addLog(`Flor: ${wName} gana con ${res.winner === 'p1' ? res.p1Points : res.p2Points} (+${stakes.acceptedPoints} pts).`, 'score');
@@ -489,13 +491,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
         }
       } else if (state.phase === 'flor_pending') {
         const stakes = getFlorStakes(state.flor.history, state.score, state.config.maxScore);
-        const winner = other;
-        state.score[winner] += stakes.declinedPoints;
-        state.flor.isResolved = true;
-        state.flor.winner = winner;
-        state.flor.pointsAwarded = stakes.declinedPoints;
-        state.flor.currentCall = null;
-        state.envido.isResolved = true;
+        resolveFlorState(other, stakes.declinedPoints);
 
         addLog(`${oName} suma ${stakes.declinedPoints} punto(s) de Flor no querida.`, 'score');
 
@@ -608,12 +604,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
 
       if (state.phase === 'flor_pending') {
         const florStakes = getFlorStakes(state.flor.history, state.score, state.config.maxScore);
-        state.score[other] += florStakes.declinedPoints;
-        state.flor.isResolved = true;
-        state.flor.winner = other;
-        state.flor.pointsAwarded = florStakes.declinedPoints;
-        state.flor.currentCall = null;
-        state.envido.isResolved = true; // Flor cancels envido; zero Envido points awarded
+        resolveFlorState(other, florStakes.declinedPoints);
         addLog(`${oName} suma ${florStakes.declinedPoints} punto(s) de Flor.`, 'score');
       } else if (!state.envido.isResolved && state.currentTrickIndex === 0) {
         // Envido points if not resolved yet and folded in first hand or during challenge

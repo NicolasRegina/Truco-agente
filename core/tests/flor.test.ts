@@ -167,6 +167,22 @@ describe('Flor Engine', () => {
     expect(sBothDecline.score.p2).toBe(3);
     expect(sBothDecline.phase).toBe('truco_pending');
     expect(sBothDecline.turn).toBe('p2');
+
+    // Direct Retruco in trick 1 when challenged player holds unresolved Flor -> CALL_FLOR still allowed & resumes retruco!
+    const manoFlorDeck = () => [
+      createCard(7, 'espada'), createCard(4, 'copa'),
+      createCard(6, 'espada'), createCard(5, 'oro'),
+      createCard(5, 'espada'), createCard(6, 'basto')
+    ];
+    let sRetrucoFlor = createInitialGameState({ maxScore: 30, withFlor: true }, manoFlorDeck);
+    sRetrucoFlor = applyAction(sRetrucoFlor, { type: 'CALL_TRUCO', player: 'p1' });
+    sRetrucoFlor = applyAction(sRetrucoFlor, { type: 'CALL_RETRUCO', player: 'p2' });
+    expect(getAvailableActions(sRetrucoFlor, 'p1')).toContain('CALL_FLOR');
+    sRetrucoFlor = applyAction(sRetrucoFlor, { type: 'CALL_FLOR', player: 'p1' });
+    expect(sRetrucoFlor.score.p1).toBe(3);
+    expect(sRetrucoFlor.phase).toBe('truco_pending');
+    expect(sRetrucoFlor.truco.pendingLevel).toBe('retruco');
+    expect(sRetrucoFlor.turn).toBe('p1');
   });
 
   it('awards declined Flor + hand/Truco points and ZERO Envido points when folding during flor_pending', () => {
