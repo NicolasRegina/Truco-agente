@@ -449,7 +449,13 @@ class ProfileClientService {
     return { success: false, error: 'No se pudo enviar la solicitud de vinculación' };
   }
 
-  public async checkSyncStatus(code: string): Promise<{ status: string; targetName?: string; expiresAt?: number; profile?: PlayerProfile }> {
+  public async checkSyncStatus(code: string): Promise<{
+    status: string;
+    targetName?: string;
+    expiresAt?: number;
+    linkedDeviceToken?: string;
+    profile?: PlayerProfile;
+  }> {
     try {
       const token = await this.ensureSession();
       if (!token) return { status: 'unknown' };
@@ -458,6 +464,15 @@ class ProfileClientService {
       });
       if (res.ok) {
         const data = await res.json();
+        if (typeof data.linkedDeviceToken === 'string' && data.linkedDeviceToken.length > 0) {
+          this.token = data.linkedDeviceToken;
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(TOKEN_KEY, data.linkedDeviceToken);
+            if (data.profile?.playerName) {
+              localStorage.setItem('truco_saved_player_name', data.profile.playerName);
+            }
+          }
+        }
         if (data.profile) {
           this.setAndBroadcast(data.profile);
         }

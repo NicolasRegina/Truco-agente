@@ -43,6 +43,7 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
   const [copiedSyncCode, setCopiedSyncCode] = useState(false);
   const [isGeneratingCode, setIsGeneratingCode] = useState(false);
   const [incomingSyncRequest, setIncomingSyncRequest] = useState<{ code: string; targetName: string } | null>(null);
+  const [pendingSyncAction, setPendingSyncAction] = useState<'mirror' | 'transfer' | null>(null);
 
   // Target device state (entering a code from another device)
   const [inputSyncCode, setInputSyncCode] = useState('');
@@ -95,6 +96,7 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
         setActiveSyncCode(null);
         setSyncExpiresAt(null);
         setIncomingSyncRequest(null);
+        setPendingSyncAction(null);
         setSyncStatusMsg('El código de vinculación expiró. Podés generar uno nuevo con un clic.');
         setSyncStatusType('info');
       }
@@ -132,7 +134,11 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
       const res = await profileService.checkSyncStatus(inputSyncCode);
       if (res.status === 'approved_mirror' || res.status === 'approved_transfer') {
         setTargetWaiting(false);
-        setSyncStatusMsg('¡Dispositivo vinculado con éxito! Perfil sincronizado.');
+        setSyncStatusMsg(
+          res.status === 'approved_mirror'
+            ? '¡Cuenta compartida vinculada con éxito! Ambos dispositivos usan ahora el mismo perfil.'
+            : '¡Perfil transferido con éxito a este dispositivo!'
+        );
         setSyncStatusType('success');
         soundFx.playScoreTally();
         setTimeout(() => setSyncStatusMsg(null), 5000);
@@ -156,6 +162,7 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
     setIsGeneratingCode(true);
     setSyncStatusMsg(null);
     setIncomingSyncRequest(null);
+    setPendingSyncAction(null);
 
     const res = await profileService.generateSyncCode();
     setIsGeneratingCode(false);
@@ -184,10 +191,11 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
     if (res.success) {
       soundFx.playScoreTally();
       setIncomingSyncRequest(null);
+      setPendingSyncAction(null);
       setActiveSyncCode(null);
       setSyncExpiresAt(null);
       if (action === 'mirror') {
-        setSyncStatusMsg('¡Ambos dispositivos quedaron sincronizados en modo Espejo!');
+        setSyncStatusMsg('¡Cuenta compartida activa! Ambos dispositivos usan ahora el mismo perfil y billetera.');
         setSyncStatusType('success');
       } else if (action === 'transfer') {
         setSyncStatusMsg('Perfil migrado al nuevo dispositivo. Esta sesión se ha reiniciado.');
@@ -474,20 +482,57 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
                     Un nuevo dispositivo (<strong className="text-amber-300">{incomingSyncRequest.targetName}</strong>) ingresó tu código temporal y solicita acceso a tu perfil de Truco.
                   </p>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                    <button
-                      onClick={() => handleResolveSync('mirror')}
-                      className="px-3 py-2 bg-amber-500 hover:bg-amber-400 text-stone-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow active:scale-95 transition-all"
-                    >
-                      <span>🔗 Mantener sincronizados (Espejo)</span>
-                    </button>
-                    <button
-                      onClick={() => handleResolveSync('transfer')}
-                      className="px-3 py-2 bg-stone-800 hover:bg-stone-700 text-amber-200 border border-amber-600/60 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all"
-                    >
-                      <span>📦 Transferir y cerrar sesión aquí</span>
-                    </button>
-                  </div>
+                  {pendingSyncAction ? (
+                    <div className="space-y-2.5 pt-1">
+                      <p className="text-[11px] text-amber-200 bg-amber-950/60 border border-amber-500/50 rounded-xl p-2.5 leading-relaxed">
+                        {pendingSyncAction === 'mirror' ? (
+                          <>
+                            ⚠️ Ambos dispositivos compartirán esta única cuenta y billetera.{' '}
+                            <strong className="text-amber-300">{incomingSyncRequest.targetName}</strong>{' '}
+                            <strong>perderá permanentemente todas sus monedas, artículos desbloqueados y misiones actuales</strong>.
+                          </>
+                        ) : (
+                          <>
+                            ⚠️ Las monedas y artículos de esta cuenta se moverán a{' '}
+                            <strong className="text-amber-300">{incomingSyncRequest.targetName}</strong> (que{' '}
+                            <strong>perderá sus monedas y perfil previos</strong>) y este dispositivo quedará en{' '}
+                            <strong>0 monedas</strong>.
+                          </>
+                        )}
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          onClick={() => handleResolveSync(pendingSyncAction)}
+                          className="px-3 py-2 bg-amber-500 hover:bg-amber-400 text-stone-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow active:scale-95 transition-all"
+                        >
+                          <span>
+                            {pendingSyncAction === 'mirror' ? 'Confirmar Espejo' : 'Confirmar Transferencia'}
+                          </span>
+                        </button>
+                        <button
+                          onClick={() => setPendingSyncAction(null)}
+                          className="px-3 py-2 bg-stone-800 hover:bg-stone-700 text-stone-200 border border-stone-600 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all"
+                        >
+                          <span>Volver</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                      <button
+                        onClick={() => setPendingSyncAction('mirror')}
+                        className="px-3 py-2 bg-amber-500 hover:bg-amber-400 text-stone-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow active:scale-95 transition-all"
+                      >
+                        <span>🔗 Mantener sincronizados (Espejo)</span>
+                      </button>
+                      <button
+                        onClick={() => setPendingSyncAction('transfer')}
+                        className="px-3 py-2 bg-stone-800 hover:bg-stone-700 text-amber-200 border border-amber-600/60 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all"
+                      >
+                        <span>📦 Transferir y cerrar sesión aquí</span>
+                      </button>
+                    </div>
+                  )}
 
                   <button
                     onClick={() => handleResolveSync('reject')}
@@ -547,14 +592,17 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
               )}
 
               {/* INPUT CODE ON RECEIVING DEVICE */}
-              <div className="pt-1">
-                <span className="text-[10px] text-stone-400 block mb-1">
+              <div className="pt-1 space-y-2">
+                <span className="text-[10px] text-stone-400 block">
                   O si tenés un código generado desde otro celular, ingresalo acá:
                 </span>
+                <p className="text-[10px] text-amber-200 bg-amber-950/50 border border-amber-600/40 rounded-lg px-2.5 py-1.5 leading-snug">
+                  ⚠️ Al vincular este dispositivo, perderás todas tus monedas, artículos y misiones actuales de este dispositivo y adoptarás la cuenta del otro dispositivo.
+                </p>
                 <form onSubmit={handleTargetLinkSubmit} className="flex gap-2">
                   <input
                     type="text"
-                    placeholder="Ej: TRUCO-XXXX"
+                    placeholder="Ej: TRUCO-XXXXXX"
                     value={inputSyncCode}
                     onChange={(e) => setInputSyncCode(e.target.value.toUpperCase())}
                     disabled={targetWaiting}

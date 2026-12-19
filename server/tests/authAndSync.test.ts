@@ -201,22 +201,47 @@ describe('Bearer CSPRNG session auth & sync hardening (#10)', () => {
       });
       expect((await resolveAgain.json()).success).toBe(false);
 
-      // Target consumes approved status atomically and gets updated profile
+      // Target consumes approved_mirror atomically, adopts source token, and old target token is revoked
       const dstStatus = await fetch(`${baseUrl}/api/profile/sync-status?code=${encodeURIComponent(code)}`, {
         headers: { Authorization: `Bearer ${dst}` }
       });
       const dstData = await dstStatus.json();
       expect(dstData.status).toBe('approved_mirror');
+      expect(dstData.linkedDeviceToken).toBe(src);
       expect(dstData.profile.coins).toBe(88);
       expect(dstData.profile.equippedMate).toBe('imperial');
 
-      // Re-reading consumed code returns expired with no profile
-      const consumedAgain = await fetch(`${baseUrl}/api/profile/sync-status?code=${encodeURIComponent(code)}`, {
+      // Old target token is permanently revoked (no duplicate profile)
+      const oldDstProfile = await fetch(`${baseUrl}/api/profile`, {
         headers: { Authorization: `Bearer ${dst}` }
+      });
+      expect(oldDstProfile.status).toBe(401);
+      const oldDstSyncStatus = await fetch(`${baseUrl}/api/profile/sync-status?code=${encodeURIComponent(code)}`, {
+        headers: { Authorization: `Bearer ${dst}` }
+      });
+      expect(oldDstSyncStatus.status).toBe(401);
+
+      // Re-reading consumed code from source returns expired with no profile or token
+      const consumedAgain = await fetch(`${baseUrl}/api/profile/sync-status?code=${encodeURIComponent(code)}`, {
+        headers: { Authorization: `Bearer ${src}` }
       });
       const consumedData = await consumedAgain.json();
       expect(consumedData.status).toBe('expired');
       expect(consumedData.profile).toBeUndefined();
+      expect(consumedData.linkedDeviceToken).toBeUndefined();
+
+      // Buying with linkedDeviceToken deducts from the shared source balance
+      const sharedBuy = await fetch(`${baseUrl}/api/profile/buy-item`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${dstData.linkedDeviceToken}` },
+        body: JSON.stringify({ itemId: 'mate_algarrobo' })
+      });
+      expect(sharedBuy.status).toBe(200);
+      expect((await sharedBuy.json()).success).toBe(true);
+      const srcAfterSharedBuy = await (await fetch(`${baseUrl}/api/profile`, {
+        headers: { Authorization: `Bearer ${src}` }
+      })).json();
+      expect(srcAfterSharedBuy.coins).toBe(76); // 88 - 12
 
       // Full transfer flow resets source and transfers profile atomically
       const txSrc = await createToken('OrigenTx');

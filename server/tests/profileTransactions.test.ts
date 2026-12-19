@@ -89,7 +89,7 @@ describe('ProfileService transactional integrity', () => {
     expect(c3.profile.coins).toBe(16); // 11 + 3 + 2 bonus
   });
 
-  it('resolveSyncRequest mirrors and transfers profiles atomically', () => {
+  it('resolveSyncRequest mirrors (shared token, no duplication) and transfers profiles atomically', () => {
     ProfileService.getProfile('src_mirror', 'Origen');
     getDb().prepare('UPDATE players SET coins = 90, equipped_mate = ? WHERE device_token = ?').run('imperial', 'src_mirror');
     ProfileService.getProfile('dst_mirror', 'Destino');
@@ -99,15 +99,35 @@ describe('ProfileService transactional integrity', () => {
     expect(ProfileService.requestDeviceLink('dst_mirror', genMirror.code!).success).toBe(true);
     expect(ProfileService.resolveSyncRequest('src_mirror', genMirror.code!, 'mirror').success).toBe(true);
 
-    const dstAfterMirror = ProfileService.getProfile('dst_mirror');
-    const srcAfterMirror = ProfileService.getProfile('src_mirror');
-    expect(dstAfterMirror.coins).toBe(90);
-    expect(dstAfterMirror.equippedMate).toBe('imperial');
-    expect(srcAfterMirror.coins).toBe(90);
+    // Mirror must NOT copy coins/items to the target row
+    const dstBeforeConsume = getDb()
+      .prepare('SELECT coins, equipped_mate FROM players WHERE device_token = ?')
+      .get('dst_mirror') as any;
+    expect(dstBeforeConsume.coins).toBe(5);
+    expect(dstBeforeConsume.equipped_mate).toBe('calabaza');
 
-    // Transfer resets source and moves progress to target
+    // Target consumes approved_mirror: adopts source token and old target profile is deleted
+    const mirrorConsume = ProfileService.checkSyncStatus('dst_mirror', genMirror.code!);
+    expect(mirrorConsume.authorized).toBe(true);
+    expect(mirrorConsume.status).toBe('approved_mirror');
+    expect(mirrorConsume.linkedDeviceToken).toBe('src_mirror');
+    expect(mirrorConsume.profile?.coins).toBe(90);
+    expect(mirrorConsume.profile?.equippedMate).toBe('imperial');
+    expect(ProfileService.hasPlayer('dst_mirror')).toBe(false);
+
+    // Buying with the adopted token spends from the single shared wallet
+    const buyRes = ProfileService.buyItem(mirrorConsume.linkedDeviceToken!, 'mate_algarrobo');
+    expect(buyRes.success).toBe(true);
+    expect(ProfileService.getProfile('src_mirror').coins).toBe(78); // 90 - 12
+
+    // Transfer resets source, moves progress to target, and merges daily limits
+    const today = getTodayDateString();
     ProfileService.getProfile('src_tx', 'OrigenTx');
-    getDb().prepare('UPDATE players SET coins = 75, equipped_mate = ? WHERE device_token = ?').run('algarrobo', 'src_tx');
+    getDb()
+      .prepare(
+        'UPDATE players SET coins = 75, coins_earned_today = 20, last_earn_date = ?, daily_login_date = ?, daily_login_streak = 3, equipped_mate = ? WHERE device_token = ?'
+      )
+      .run(today, today, 'algarrobo', 'src_tx');
     ProfileService.getProfile('dst_tx', 'DestinoTx');
 
     const genTx = ProfileService.generateEphemeralSyncCode('src_tx');
@@ -117,9 +137,15 @@ describe('ProfileService transactional integrity', () => {
     const srcAfterTx = ProfileService.getProfile('src_tx');
     const dstAfterTx = ProfileService.getProfile('dst_tx');
     expect(srcAfterTx.coins).toBe(0);
+    expect(srcAfterTx.coinsEarnedToday).toBe(20);
     expect(srcAfterTx.equippedMate).toBe('calabaza');
     expect(dstAfterTx.coins).toBe(75);
+    expect(dstAfterTx.coinsEarnedToday).toBe(20);
     expect(dstAfterTx.equippedMate).toBe('algarrobo');
+
+    // Neither device can double-claim today's daily bonus after transfer
+    expect(ProfileService.claimDailyLoginBonus('src_tx').awarded).toBe(false);
+    expect(ProfileService.claimDailyLoginBonus('dst_tx').awarded).toBe(false);
   });
 
   it('resolveSyncRequest transfer rolls back fully on mid-transaction SQLite failure', () => {

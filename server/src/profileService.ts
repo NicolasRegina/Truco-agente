@@ -744,7 +744,15 @@ export class ProfileService {
   public static checkSyncStatus(
     deviceToken: string,
     code: string
-  ): { authorized: boolean; status: string; targetName?: string; expiresAt?: number; profile?: PlayerProfileDTO; error?: string } {
+  ): {
+    authorized: boolean;
+    status: string;
+    targetName?: string;
+    expiresAt?: number;
+    linkedDeviceToken?: string;
+    profile?: PlayerProfileDTO;
+    error?: string;
+  } {
     const cleanCode = code.trim().toUpperCase();
     const now = Date.now();
 
@@ -784,9 +792,36 @@ export class ProfileService {
         if (Number(delRes.changes) !== 1) {
           return { authorized: true, status: 'expired' };
         }
+
+        if (tokenRecord.status === 'approved_mirror') {
+          const sourceExists = db
+            .prepare('SELECT 1 FROM players WHERE device_token = ?')
+            .get(tokenRecord.source_device_token);
+          if (!sourceExists) {
+            return { authorized: true, status: 'expired' };
+          }
+
+          if (deviceToken !== tokenRecord.source_device_token) {
+            db.prepare('DELETE FROM player_missions WHERE device_token = ?').run(deviceToken);
+            db.prepare('DELETE FROM sync_tokens WHERE source_device_token = ? OR target_device_token = ?').run(
+              deviceToken,
+              deviceToken
+            );
+            db.prepare('DELETE FROM players WHERE device_token = ?').run(deviceToken);
+          }
+
+          return {
+            authorized: true,
+            status: 'approved_mirror',
+            expiresAt: tokenRecord.expires_at,
+            linkedDeviceToken: tokenRecord.source_device_token,
+            profile: this.getProfile(tokenRecord.source_device_token)
+          };
+        }
+
         return {
           authorized: true,
-          status: tokenRecord.status,
+          status: 'approved_transfer',
           expiresAt: tokenRecord.expires_at,
           profile: this.getProfile(deviceToken)
         };
@@ -859,38 +894,72 @@ export class ProfileService {
         };
       }
 
-      // Copy data to target device for both mirror and transfer
+      if (action === 'mirror') {
+        // Shared-account mirror: do NOT copy coins/items to target.
+        // Target will adopt source_device_token and delete its old profile in checkSyncStatus.
+        return {
+          success: true,
+          profile: this.getProfile(sourceDeviceToken)
+        };
+      }
+
+      // Transfer: move profile and merge daily limits so neither device can double-dip
+      const today = getTodayDateString();
+      const targetPlayer = db.prepare('SELECT * FROM players WHERE device_token = ?').get(targetDeviceToken) as any;
+      const srcTodayCoins = sourcePlayer.last_earn_date === today ? Number(sourcePlayer.coins_earned_today || 0) : 0;
+      const dstTodayCoins =
+        targetPlayer && targetPlayer.last_earn_date === today ? Number(targetPlayer.coins_earned_today || 0) : 0;
+      const mergedTodayCoins = Math.max(srcTodayCoins, dstTodayCoins);
+      const claimedToday =
+        sourcePlayer.daily_login_date === today || Boolean(targetPlayer && targetPlayer.daily_login_date === today);
+      const nextDailyDate = claimedToday ? today : (sourcePlayer.daily_login_date ?? null);
+      const nextDailyStreak = Number(sourcePlayer.daily_login_streak || 0);
+      const nowMs = Date.now();
+
       db.prepare(`
         UPDATE players
-        SET coins = ?, equipped_title = ?, equipped_border = ?, equipped_mate = ?, equipped_card_back = ?, unlocked_items = ?, updated_at = ?
+        SET coins = ?,
+            coins_earned_today = ?,
+            last_earn_date = ?,
+            daily_login_date = ?,
+            daily_login_streak = ?,
+            equipped_title = ?,
+            equipped_border = ?,
+            equipped_mate = ?,
+            equipped_card_back = ?,
+            unlocked_items = ?,
+            updated_at = ?
         WHERE device_token = ?
       `).run(
         sourcePlayer.coins,
+        mergedTodayCoins,
+        today,
+        nextDailyDate,
+        nextDailyStreak,
         sourcePlayer.equipped_title,
         sourcePlayer.equipped_border,
         sourcePlayer.equipped_mate,
         sourcePlayer.equipped_card_back,
         sourcePlayer.unlocked_items,
-        Date.now(),
+        nowMs,
         targetDeviceToken
       );
 
-      if (action === 'transfer') {
-        // Reset old device to fresh novato account
-        const defaultUnlocked = JSON.stringify(['mate_calabaza', 'title_novato', 'border_default', 'card_clasico']);
-        db.prepare(`
-          UPDATE players
-          SET coins = 0,
-              coins_earned_today = 0,
-              equipped_title = 'Novato de Pulpería',
-              equipped_border = 'default',
-              equipped_mate = 'calabaza',
-              equipped_card_back = 'clasico',
-              unlocked_items = ?,
-              updated_at = ?
-          WHERE device_token = ?
-        `).run(defaultUnlocked, Date.now(), sourceDeviceToken);
-      }
+      // Reset old device to fresh novato account while preserving merged daily cap
+      const defaultUnlocked = JSON.stringify(['mate_calabaza', 'title_novato', 'border_default', 'card_clasico']);
+      db.prepare(`
+        UPDATE players
+        SET coins = 0,
+            coins_earned_today = ?,
+            last_earn_date = ?,
+            equipped_title = 'Novato de Pulpería',
+            equipped_border = 'default',
+            equipped_mate = 'calabaza',
+            equipped_card_back = 'clasico',
+            unlocked_items = ?,
+            updated_at = ?
+        WHERE device_token = ?
+      `).run(mergedTodayCoins, today, defaultUnlocked, nowMs, sourceDeviceToken);
 
       return {
         success: true,
