@@ -1,13 +1,16 @@
 import {
   applyAction,
   canPlayCovered,
+  Card,
+  CardValue,
   createInitialGameState,
   GameAction,
   GameState,
   isValidAction,
   MatchConfig,
   PlayerId,
-  startNextHand
+  startNextHand,
+  Suit
 } from '@truco/core';
 import { WebSocket } from 'ws';
 import { ServerMessage } from './protocol';
@@ -323,7 +326,7 @@ export class RoomManager {
         if (room.gameState && !room.gameState.matchWinner) {
           this.clearTurnTimer(room);
           this.notifyPlayerDisconnected(room, 'p1', DISCONNECT_GRACE_MS / 1000);
-          this.scheduleDisconnectForfeit(room, 'p1', DISCONNECT_GRACE_MS);
+          this.scheduleDisconnectForfeit(room, 'p1');
           return { room, player: room.p1 };
         }
 
@@ -342,7 +345,7 @@ export class RoomManager {
         if (room.gameState && !room.gameState.matchWinner) {
           this.clearTurnTimer(room);
           this.notifyPlayerDisconnected(room, 'p2', DISCONNECT_GRACE_MS / 1000);
-          this.scheduleDisconnectForfeit(room, 'p2', DISCONNECT_GRACE_MS);
+          this.scheduleDisconnectForfeit(room, 'p2');
           return { room, player: room.p2 };
         }
 
@@ -385,7 +388,7 @@ export class RoomManager {
     }
   }
 
-  private scheduleDisconnectForfeit(room: GameRoom, disconnectedPlayer: PlayerId, graceMs = DISCONNECT_GRACE_MS) {
+  private scheduleDisconnectForfeit(room: GameRoom, disconnectedPlayer: PlayerId) {
     const player = disconnectedPlayer === 'p1' ? room.p1 : room.p2!;
     const otherPlayer = disconnectedPlayer === 'p1' ? room.p2 : room.p1;
     const winner: PlayerId = disconnectedPlayer === 'p1' ? 'p2' : 'p1';
@@ -412,7 +415,7 @@ export class RoomManager {
       if (!room.p1.connected && (!room.p2 || !room.p2.connected)) {
         this.deleteRoom(room.id);
       }
-    }, graceMs);
+    }, DISCONNECT_GRACE_MS);
   }
 
   public executeAction(roomId: string, playerId: PlayerId, action: GameAction): { success: boolean; error?: string } {
@@ -439,6 +442,13 @@ export class RoomManager {
     if (!isValidAction(room.gameState, authoritativeAction)) {
       if (
         authoritativeAction.type === 'PLAY_CARD' &&
+        (!authoritativeAction.card || !room.gameState.hands[playerId].some(c => c.id === authoritativeAction.card!.id))
+      ) {
+        return { success: false, error: 'Carta inválida o no pertenece a tu mano' };
+      }
+
+      if (
+        authoritativeAction.type === 'PLAY_CARD' &&
         authoritativeAction.isCovered &&
         !canPlayCovered(room.gameState, playerId)
       ) {
@@ -446,13 +456,6 @@ export class RoomManager {
           success: false,
           error: 'No podés jugar carta tapada en la primera baza antes de resolver Envido y Flor'
         };
-      }
-
-      if (
-        authoritativeAction.type === 'PLAY_CARD' &&
-        (!authoritativeAction.card || !room.gameState.hands[playerId].some(c => c.id === authoritativeAction.card!.id))
-      ) {
-        return { success: false, error: 'Carta inválida o no pertenece a tu mano' };
       }
 
       return { success: false, error: `Acción ilegal (${authoritativeAction.type}) en este momento` };
@@ -585,31 +588,27 @@ export class RoomManager {
     }
   }
 
+  private maskCard(id: string, isCovered = false): Card {
+    return {
+      id,
+      suit: 'hidden' as Suit,
+      value: 0 as CardValue,
+      rank: 0,
+      envidoValue: -1,
+      ...(isCovered ? { isCovered: true } : {})
+    };
+  }
+
   public sanitizeStateForPlayer(gameState: GameState, viewingPlayer: PlayerId): GameState {
     const copy: GameState = JSON.parse(JSON.stringify(gameState));
     const opponent: PlayerId = viewingPlayer === 'p1' ? 'p2' : 'p1';
 
     // Always mask opponent's unplayed hand cards across all phases (including hand_ended / match_ended)
-    copy.hands[opponent] = copy.hands[opponent].map((_, idx) => ({
-      id: `hidden_card_${idx}`,
-      suit: 'copa',
-      value: 4,
-      rank: 1,
-      envidoValue: 0
-    }));
+    copy.hands[opponent] = copy.hands[opponent].map((_, idx) => this.maskCard(`hidden_card_${idx}`));
 
     // Always mask opponent's Carta tapada in playedCards
     copy.playedCards[opponent] = copy.playedCards[opponent].map((card, idx) =>
-      card.isCovered
-        ? {
-            id: `hidden_covered_${idx}`,
-            suit: 'copa',
-            value: 4,
-            rank: 1,
-            envidoValue: 0,
-            isCovered: true
-          }
-        : card
+      card.isCovered ? this.maskCard(`hidden_covered_${idx}`, true) : card
     );
 
     // Always mask opponent's Carta tapada in tricks[].cards
@@ -620,14 +619,7 @@ export class RoomManager {
           ? {
               ...played,
               isCovered: true,
-              card: {
-                id: `hidden_covered_t${trick.number}_${idx}`,
-                suit: 'copa',
-                value: 4,
-                rank: 1,
-                envidoValue: 0,
-                isCovered: true
-              }
+              card: this.maskCard(`hidden_covered_t${trick.number}_${idx}`, true)
             }
           : played
       )

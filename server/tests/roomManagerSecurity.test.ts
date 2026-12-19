@@ -54,7 +54,7 @@ function setupActiveMatch(roomManager: RoomManager, config = { maxScore: 30 as 1
   return { room, p1, p2, p1Token, p2Token: joinRes.token };
 }
 
-function advanceToTrick2(roomManager: RoomManager, roomId: string) {
+function advanceToBaza2(roomManager: RoomManager, roomId: string) {
   const room = roomManager.getRoom(roomId)!;
   const firstTurn = room.gameState!.turn;
   const firstCard = room.gameState!.hands[firstTurn][0];
@@ -127,8 +127,8 @@ describe('RoomManager security & strict validation (#9)', () => {
       });
       expect(p1.lastMessageOfType('ERROR')?.payload.message).toMatch(/tapada/i);
 
-      // Advance to trick 2 and play covered -> must succeed
-      advanceToTrick2(roomManager, room.id);
+      // Advance to 2nd Baza and play covered -> must succeed
+      advanceToBaza2(roomManager, room.id);
       const leader = room.gameState!.turn;
       const leaderCard = room.gameState!.hands[leader][0];
       const ok = roomManager.executeAction(room.id, leader, {
@@ -167,13 +167,31 @@ describe('RoomManager security & strict validation (#9)', () => {
       expect(outOfTurn.success).toBe(false);
       expect(outOfTurn.error).toMatch(/turno/i);
 
-      // Fold hand -> hand_ended
+      // Foreign card played covered in 1st Baza reports card error, not covered-card error
+      const foreignCard = room.gameState!.hands.p2[0];
+      const foreignCovered = roomManager.executeAction(room.id, 'p1', {
+        type: 'PLAY_CARD',
+        player: 'p1',
+        card: foreignCard,
+        isCovered: true
+      });
+      expect(foreignCovered.success).toBe(false);
+      expect(foreignCovered.error).toMatch(/carta/i);
+
+      // Irse al mazo -> hand_ended
       expect(roomManager.executeAction(room.id, 'p1', { type: 'IRSE_AL_MAZO', player: 'p1' }).success).toBe(true);
       expect(room.gameState!.phase).toBe('hand_ended');
 
       const afterHandEnd = roomManager.executeAction(room.id, 'p2', { type: 'CALL_TRUCO', player: 'p2' });
       expect(afterHandEnd.success).toBe(false);
       expect(afterHandEnd.error).toMatch(/finaliz/i);
+
+      // Irse de la sala -> match_ended
+      room.gameState!.phase = 'match_ended';
+      room.gameState!.matchWinner = 'p2';
+      const afterMatchEnd = roomManager.executeAction(room.id, 'p2', { type: 'CALL_TRUCO', player: 'p2' });
+      expect(afterMatchEnd.success).toBe(false);
+      expect(afterMatchEnd.error).toMatch(/finaliz/i);
     });
 
     it('ignores spoofed action.player on executeAction and WS GAME_ACTION', () => {
@@ -182,7 +200,7 @@ describe('RoomManager security & strict validation (#9)', () => {
         type: 'IRSE_AL_MAZO',
         player: 'p1'
       };
-      // p2 tries to fold as p1
+      // p2 tries to irse al mazo as p1
       const res = roomManager.executeAction(room.id, 'p2', spoofedAction);
       expect(res.success).toBe(false);
       expect(room.gameState!.phase).toBe('waiting_action');
@@ -199,7 +217,7 @@ describe('RoomManager security & strict validation (#9)', () => {
   describe('Slice 2: masking Carta tapada and unplayed opponent cards', () => {
     it('masks opponent Carta tapada in playedCards and tricks[].cards while keeping owner view intact', () => {
       const { room, p1, p2 } = setupActiveMatch(roomManager);
-      advanceToTrick2(roomManager, room.id);
+      advanceToBaza2(roomManager, room.id);
 
       const leader = room.gameState!.turn;
       const viewer = leader === 'p1' ? 'p2' : 'p1';
@@ -223,13 +241,20 @@ describe('RoomManager security & strict validation (#9)', () => {
       expect(viewerPlayed.isCovered).toBe(true);
       expect(viewerPlayed.id).toMatch(/^hidden_covered_/);
       expect(viewerPlayed.id).not.toBe(realCard.id);
-      expect(JSON.stringify(viewerPlayed)).not.toContain(realCard.id);
+      expect(viewerPlayed.suit).not.toBe(realCard.suit);
+      expect(viewerPlayed.value).not.toBe(realCard.value);
+      expect(viewerPlayed.rank).not.toBe(realCard.rank);
+      expect(viewerPlayed.envidoValue).not.toBe(realCard.envidoValue);
 
       const viewerTrickCard = viewerState.tricks[1].cards[0];
       expect(viewerTrickCard.isCovered).toBe(true);
       expect(viewerTrickCard.card.isCovered).toBe(true);
       expect(viewerTrickCard.card.id).toMatch(/^hidden_covered_/);
       expect(viewerTrickCard.card.id).not.toBe(realCard.id);
+      expect(viewerTrickCard.card.suit).not.toBe(realCard.suit);
+      expect(viewerTrickCard.card.value).not.toBe(realCard.value);
+      expect(viewerTrickCard.card.rank).not.toBe(realCard.rank);
+      expect(viewerTrickCard.card.envidoValue).not.toBe(realCard.envidoValue);
 
       // Owner keeps seeing their own covered card identity
       const ownerPlayed = ownerState.playedCards[leader][1];
@@ -240,7 +265,7 @@ describe('RoomManager security & strict validation (#9)', () => {
 
     it('keeps opponent Carta tapada and unplayed hands masked in hand_ended and match_ended', () => {
       const { room } = setupActiveMatch(roomManager);
-      advanceToTrick2(roomManager, room.id);
+      advanceToBaza2(roomManager, room.id);
 
       const leader = room.gameState!.turn;
       const viewer = leader === 'p1' ? 'p2' : 'p1';
@@ -256,7 +281,7 @@ describe('RoomManager security & strict validation (#9)', () => {
         }).success
       ).toBe(true);
 
-      // Leader folds -> hand_ended
+      // Viewer chooses irse al mazo -> hand_ended
       expect(roomManager.executeAction(room.id, viewer, { type: 'IRSE_AL_MAZO', player: viewer }).success).toBe(true);
       expect(room.gameState!.phase).toBe('hand_ended');
 
@@ -393,6 +418,17 @@ describe('RoomManager security & strict validation (#9)', () => {
       } finally {
         rm.destroy();
       }
+    });
+
+    it('purges match_ended room immediately when the remaining connected player disconnects', () => {
+      const { room, p1, p2 } = setupActiveMatch(roomManager);
+      roomManager.leaveRoom(asWs(p1));
+      expect(room.gameState!.phase).toBe('match_ended');
+      expect(roomManager.getActiveRoomCount()).toBe(1);
+
+      roomManager.handleDisconnect(asWs(p2));
+      expect(roomManager.getActiveRoomCount()).toBe(0);
+      expect(roomManager.getRoom(room.id)).toBeUndefined();
     });
 
     it('purges match_ended room after 5-minute TTL even while players remain connected', () => {
