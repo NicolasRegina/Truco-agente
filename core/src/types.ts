@@ -18,8 +18,7 @@ export type TrucoBetLevel = 'none' | 'truco' | 'retruco' | 'vale_cuatro';
 export type EnvidoCallType =
   | 'envido'
   | 'real_envido'
-  | 'falta_envido'
-  | 'envido_envido';
+  | 'falta_envido';
 
 export type FlorCallType =
   | 'flor'

@@ -319,8 +319,7 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
       const callLabels: Record<EnvidoCallType, string> = {
         envido: '¡Envido!',
         real_envido: '¡Real Envido!',
-        falta_envido: '¡Falta Envido!',
-        envido_envido: '¡Envido!'
+        falta_envido: '¡Falta Envido!'
       };
 
       addLog(`${pName}: ${callLabels[callType]}`, 'canto');

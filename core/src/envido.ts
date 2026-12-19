@@ -86,14 +86,12 @@ export function calculateFaltaEnvidoPoints(
   const inBuenas = p1 > halfway || p2 > halfway;
 
   if (inBuenas) {
-    // In Buenas: whoever wins Falta Envido gets the points needed for the leader to win the game (wins the match)
-    const leaderScore = Math.max(p1, p2);
-    return Math.max(1, maxScore - leaderScore);
-  } else {
-    // In Malas: points needed for the leader to win the whole match (or match target - leader score)
+    // In Buenas: points needed for the leader to win the match.
     const leaderScore = Math.max(p1, p2);
     return Math.max(1, maxScore - leaderScore);
   }
+  // In Malas: whoever wins Falta Envido wins the whole match.
+  return maxScore;
 }
 
 export interface EnvidoBetOutcome {

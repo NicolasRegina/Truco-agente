@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createCard } from '../src/card';
+import { applyAction, createInitialGameState } from '../src/trucoStateMachine';
 import {
   calculateEnvido,
   calculateFaltaEnvidoPoints,
@@ -63,16 +64,35 @@ describe('Envido & Falta Envido Engine', () => {
     expect(calculateEnvido(rawCards)).toBe(7);
   });
 
-  it('correctly calculates Falta Envido in Malas vs Buenas', () => {
-    // 30-point match, Malas (e.g. 10 to 8)
-    const malasScore = { p1: 10, p2: 8 };
-    // Points needed for leader (10) to reach 30 = 20 pts
-    expect(calculateFaltaEnvidoPoints(malasScore, 30)).toBe(20);
+  it('correctly calculates Falta Envido in Malas vs Buenas (including boundaries)', () => {
+    // 30-point match: Malas (both <= 15) awards full match (30 pts)
+    expect(calculateFaltaEnvidoPoints({ p1: 10, p2: 8 }, 30)).toBe(30);
+    expect(calculateFaltaEnvidoPoints({ p1: 15, p2: 15 }, 30)).toBe(30);
+    expect(calculateFaltaEnvidoPoints({ p1: 0, p2: 0 }, 30)).toBe(30);
 
-    // 30-point match, Buenas (e.g. 24 to 18)
-    const buenasScore = { p1: 24, p2: 18 };
-    // Points needed for leader (24) to reach 30 = 6 pts
-    expect(calculateFaltaEnvidoPoints(buenasScore, 30)).toBe(6);
+    // 30-point match: Buenas (at least one > 15) awards maxScore - leaderScore
+    expect(calculateFaltaEnvidoPoints({ p1: 16, p2: 0 }, 30)).toBe(14);
+    expect(calculateFaltaEnvidoPoints({ p1: 24, p2: 18 }, 30)).toBe(6);
+
+    // 15-point match: Malas (both <= 7) vs Buenas (at least one > 7)
+    expect(calculateFaltaEnvidoPoints({ p1: 7, p2: 7 }, 15)).toBe(15);
+    expect(calculateFaltaEnvidoPoints({ p1: 8, p2: 0 }, 15)).toBe(7);
+  });
+
+  it('ends the match immediately when trailing player wins Falta Envido in Malas', () => {
+    const deck = () => [
+      createCard(4, 'copa'), createCard(7, 'espada'),
+      createCard(5, 'oro'), createCard(6, 'espada'),
+      createCard(1, 'basto'), createCard(1, 'oro')
+    ];
+    let state = createInitialGameState({ maxScore: 30, withFlor: false }, deck);
+    state = { ...state, score: { p1: 12, p2: 2 } }; // Both in Malas; p2 is trailing
+
+    state = applyAction(state, { type: 'CALL_FALTA_ENVIDO', player: 'p1' });
+    state = applyAction(state, { type: 'QUIERO', player: 'p2' });
+    expect(state.score.p2).toBe(32);
+    expect(state.phase).toBe('match_ended');
+    expect(state.matchWinner).toBe('p2');
   });
 
   it('determines Envido winner and breaks ties with Mano', () => {

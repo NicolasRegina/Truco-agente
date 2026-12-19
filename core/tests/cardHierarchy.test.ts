@@ -3,7 +3,6 @@ import {
   createCard,
   createDeck,
   compareCards,
-  getCardRank,
   SUITS,
   VALUES
 } from '../src/card';

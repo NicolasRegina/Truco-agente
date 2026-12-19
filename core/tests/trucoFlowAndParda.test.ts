@@ -3,7 +3,6 @@ import { createCard } from '../src/card';
 import {
   applyAction,
   createInitialGameState,
-  getAvailableActions,
   startNextHand
 } from '../src/trucoStateMachine';
 

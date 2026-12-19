@@ -106,16 +106,16 @@ describe('Truco Argentino Edge Cases & Rules Audit', () => {
   });
 
   it('accurately computes Falta Envido across all match scores and stages', () => {
-    // 30 pt match in Malas (p1: 6, p2: 12) -> leader has 12, needs 18 pts
-    expect(calculateFaltaEnvidoPoints({ p1: 6, p2: 12 }, 30)).toBe(18);
+    // 30 pt match in Malas (p1: 6, p2: 12) -> winner wins the whole match (30 pts)
+    expect(calculateFaltaEnvidoPoints({ p1: 6, p2: 12 }, 30)).toBe(30);
 
     // 30 pt match in Buenas (p1: 22, p2: 18) -> leader has 22, needs 8 pts to win
     expect(calculateFaltaEnvidoPoints({ p1: 22, p2: 18 }, 30)).toBe(8);
 
-    // 15 pt match (p1: 10, p2: 8) -> leader has 10, needs 5 pts
+    // 15 pt match in Buenas (p1: 10, p2: 8) -> leader has 10, needs 5 pts
     expect(calculateFaltaEnvidoPoints({ p1: 10, p2: 8 }, 15)).toBe(5);
 
-    // 15 pt match at 0-0 -> needs 15 pts
+    // 15 pt match at 0-0 (Malas) -> needs 15 pts
     expect(calculateFaltaEnvidoPoints({ p1: 0, p2: 0 }, 15)).toBe(15);
   });
 });
