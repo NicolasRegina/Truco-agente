@@ -120,9 +120,15 @@ describe('ProfileService transactional integrity', () => {
     expect(buyRes.success).toBe(true);
     expect(ProfileService.getProfile('src_mirror').coins).toBe(78); // 90 - 12
 
-    // Transfer resets source, moves progress to target, and merges daily limits
+    // Transfer resets source, moves progress to target, and merges daily limits & missions
     const today = getTodayDateString();
-    ProfileService.getProfile('src_tx', 'OrigenTx');
+    const srcTxProfile = ProfileService.getProfile('src_tx', 'OrigenTx');
+    const claimedMissionId = srcTxProfile.missions[0].id;
+    getDb()
+      .prepare(
+        'UPDATE player_missions SET progress = target, completed = 1, claimed = 1 WHERE device_token = ? AND date = ? AND mission_id = ?'
+      )
+      .run('src_tx', today, claimedMissionId);
     getDb()
       .prepare(
         'UPDATE players SET coins = 75, coins_earned_today = 20, last_earn_date = ?, daily_login_date = ?, daily_login_streak = 3, equipped_mate = ? WHERE device_token = ?'
@@ -143,9 +149,33 @@ describe('ProfileService transactional integrity', () => {
     expect(dstAfterTx.coinsEarnedToday).toBe(20);
     expect(dstAfterTx.equippedMate).toBe('algarrobo');
 
-    // Neither device can double-claim today's daily bonus after transfer
+    // Neither device can double-claim today's daily bonus or already-claimed mission after transfer
     expect(ProfileService.claimDailyLoginBonus('src_tx').awarded).toBe(false);
     expect(ProfileService.claimDailyLoginBonus('dst_tx').awarded).toBe(false);
+    expect(ProfileService.claimMission('src_tx', claimedMissionId).success).toBe(false);
+    expect(ProfileService.claimMission('dst_tx', claimedMissionId).success).toBe(false);
+
+    // If target already claimed today's daily login bonus and source had not, neither can claim after transfer and source streak resets to 0
+    ProfileService.getProfile('src_tx2', 'OrigenTx2');
+    getDb()
+      .prepare('UPDATE players SET coins = 40, daily_login_date = NULL, daily_login_streak = 4 WHERE device_token = ?')
+      .run('src_tx2');
+    ProfileService.getProfile('dst_tx2', 'DestinoTx2');
+    getDb()
+      .prepare('UPDATE players SET daily_login_date = ?, daily_login_streak = 1 WHERE device_token = ?')
+      .run(today, 'dst_tx2');
+
+    const genTx2 = ProfileService.generateEphemeralSyncCode('src_tx2');
+    expect(ProfileService.requestDeviceLink('dst_tx2', genTx2.code!).success).toBe(true);
+    expect(ProfileService.resolveSyncRequest('src_tx2', genTx2.code!, 'transfer').success).toBe(true);
+
+    expect(ProfileService.claimDailyLoginBonus('src_tx2').awarded).toBe(false);
+    expect(ProfileService.claimDailyLoginBonus('dst_tx2').awarded).toBe(false);
+    const srcTx2Row = getDb()
+      .prepare('SELECT daily_login_date, daily_login_streak FROM players WHERE device_token = ?')
+      .get('src_tx2') as any;
+    expect(srcTx2Row.daily_login_date).toBe(today);
+    expect(srcTx2Row.daily_login_streak).toBe(0);
   });
 
   it('resolveSyncRequest transfer rolls back fully on mid-transaction SQLite failure', () => {

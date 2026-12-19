@@ -134,6 +134,7 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
       const res = await profileService.checkSyncStatus(inputSyncCode);
       if (res.status === 'approved_mirror' || res.status === 'approved_transfer') {
         setTargetWaiting(false);
+        setInputSyncCode('');
         setSyncStatusMsg(
           res.status === 'approved_mirror'
             ? '¡Cuenta compartida vinculada con éxito! Ambos dispositivos usan ahora el mismo perfil.'
@@ -142,6 +143,13 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
         setSyncStatusType('success');
         soundFx.playScoreTally();
         setTimeout(() => setSyncStatusMsg(null), 5000);
+      } else if (res.status === 'unauthorized') {
+        setTargetWaiting(false);
+        setInputSyncCode('');
+        void profileService.refresh();
+        setSyncStatusMsg('Se perdió la conexión durante la vinculación. Generá un nuevo código en el otro dispositivo e intentá de nuevo.');
+        setSyncStatusType('error');
+        setTimeout(() => setSyncStatusMsg(null), 6000);
       } else if (res.status === 'rejected') {
         setTargetWaiting(false);
         setSyncStatusMsg('La solicitud de vinculación fue rechazada en el otro celular.');
@@ -503,7 +511,7 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <button
                           onClick={() => handleResolveSync(pendingSyncAction)}
-                          className="px-3 py-2 bg-amber-500 hover:bg-amber-400 text-stone-950 font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow active:scale-95 transition-all"
+                          className="px-3 py-2 bg-red-600 hover:bg-red-500 text-white font-black rounded-xl text-xs flex items-center justify-center gap-1.5 shadow active:scale-95 transition-all"
                         >
                           <span>
                             {pendingSyncAction === 'mirror' ? 'Confirmar Espejo' : 'Confirmar Transferencia'}

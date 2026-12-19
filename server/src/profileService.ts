@@ -887,15 +887,8 @@ export class ProfileService {
         return { success: false, error: 'Este código ya fue resuelto' };
       }
 
-      if (action === 'reject') {
-        return {
-          success: true,
-          profile: this.getProfile(sourceDeviceToken)
-        };
-      }
-
-      if (action === 'mirror') {
-        // Shared-account mirror: do NOT copy coins/items to target.
+      if (action === 'reject' || action === 'mirror') {
+        // Shared-account mirror does NOT copy coins/items to target.
         // Target will adopt source_device_token and delete its old profile in checkSyncStatus.
         return {
           success: true,
@@ -903,18 +896,56 @@ export class ProfileService {
         };
       }
 
-      // Transfer: move profile and merge daily limits so neither device can double-dip
+      // Transfer: move profile and merge daily limits/missions so neither device can double-dip
       const today = getTodayDateString();
       const targetPlayer = db.prepare('SELECT * FROM players WHERE device_token = ?').get(targetDeviceToken) as any;
       const srcTodayCoins = sourcePlayer.last_earn_date === today ? Number(sourcePlayer.coins_earned_today || 0) : 0;
       const dstTodayCoins =
         targetPlayer && targetPlayer.last_earn_date === today ? Number(targetPlayer.coins_earned_today || 0) : 0;
       const mergedTodayCoins = Math.max(srcTodayCoins, dstTodayCoins);
-      const claimedToday =
-        sourcePlayer.daily_login_date === today || Boolean(targetPlayer && targetPlayer.daily_login_date === today);
+      const sourceClaimedToday = sourcePlayer.daily_login_date === today;
+      const targetClaimedToday = Boolean(targetPlayer && targetPlayer.daily_login_date === today);
+      const claimedToday = sourceClaimedToday || targetClaimedToday;
       const nextDailyDate = claimedToday ? today : (sourcePlayer.daily_login_date ?? null);
-      const nextDailyStreak = Number(sourcePlayer.daily_login_streak || 0);
+      const srcStreak = Number(sourcePlayer.daily_login_streak || 0);
+      const dstStreak = Number(targetPlayer?.daily_login_streak || 0);
+      const nextDailyStreak = sourceClaimedToday
+        ? srcStreak
+        : targetClaimedToday
+        ? Math.max(srcStreak, dstStreak)
+        : srcStreak;
       const nowMs = Date.now();
+
+      // Merge today's missions across source and target to prevent claiming daily missions twice
+      this.ensureMissions(db, sourceDeviceToken, today);
+      this.ensureMissions(db, targetDeviceToken, today);
+      const srcMissions = db
+        .prepare('SELECT mission_id, progress, completed, claimed FROM player_missions WHERE device_token = ? AND date = ?')
+        .all(sourceDeviceToken, today) as Array<{ mission_id: string; progress: number; completed: number; claimed: number }>;
+      const dstMissions = db
+        .prepare('SELECT mission_id, progress, completed, claimed FROM player_missions WHERE device_token = ? AND date = ?')
+        .all(targetDeviceToken, today) as Array<{ mission_id: string; progress: number; completed: number; claimed: number }>;
+      const srcById = new Map(srcMissions.map(m => [m.mission_id, m]));
+      const dstById = new Map(dstMissions.map(m => [m.mission_id, m]));
+      const missionIds = new Set([...srcById.keys(), ...dstById.keys()]);
+      const updateMissionStmt = db.prepare(`
+        UPDATE player_missions
+        SET progress = ?, completed = ?, claimed = ?
+        WHERE device_token = ? AND date = ? AND mission_id = ?
+      `);
+      for (const missionId of missionIds) {
+        const srcM = srcById.get(missionId);
+        const dstM = dstById.get(missionId);
+        const mergedProgress = Math.max(Number(srcM?.progress || 0), Number(dstM?.progress || 0));
+        const mergedCompleted = srcM?.completed === 1 || dstM?.completed === 1 ? 1 : 0;
+        const mergedClaimed = srcM?.claimed === 1 || dstM?.claimed === 1 ? 1 : 0;
+        if (dstM) {
+          updateMissionStmt.run(mergedProgress, mergedCompleted, mergedClaimed, targetDeviceToken, today, missionId);
+        }
+        if (srcM) {
+          updateMissionStmt.run(mergedProgress, mergedCompleted, mergedClaimed, sourceDeviceToken, today, missionId);
+        }
+      }
 
       db.prepare(`
         UPDATE players
@@ -945,13 +976,15 @@ export class ProfileService {
         targetDeviceToken
       );
 
-      // Reset old device to fresh novato account while preserving merged daily cap
+      // Reset old device to fresh novato account while preserving merged daily cap and preventing streak/bonus duplication
       const defaultUnlocked = JSON.stringify(['mate_calabaza', 'title_novato', 'border_default', 'card_clasico']);
       db.prepare(`
         UPDATE players
         SET coins = 0,
             coins_earned_today = ?,
             last_earn_date = ?,
+            daily_login_date = ?,
+            daily_login_streak = 0,
             equipped_title = 'Novato de Pulpería',
             equipped_border = 'default',
             equipped_mate = 'calabaza',
@@ -959,7 +992,7 @@ export class ProfileService {
             unlocked_items = ?,
             updated_at = ?
         WHERE device_token = ?
-      `).run(mergedTodayCoins, today, defaultUnlocked, nowMs, sourceDeviceToken);
+      `).run(mergedTodayCoins, today, claimedToday ? today : null, defaultUnlocked, nowMs, sourceDeviceToken);
 
       return {
         success: true,

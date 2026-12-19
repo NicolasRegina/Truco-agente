@@ -37,6 +37,7 @@ export interface PlayerProfile {
 
 const TOKEN_KEY = 'truco_device_token_v1';
 const CACHED_PROFILE_KEY = 'truco_cached_profile_v1';
+const SAVED_PLAYER_NAME_KEY = 'truco_saved_player_name';
 
 function loadStoredDeviceToken(): string | null {
   if (typeof window === 'undefined') return null;
@@ -462,6 +463,13 @@ class ProfileClientService {
       const res = await fetch(`${SERVER_URL}/api/profile/sync-status?code=${encodeURIComponent(code)}`, {
         headers: this.getAuthHeaders()
       });
+      if (res.status === 401) {
+        this.token = null;
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem(TOKEN_KEY);
+        }
+        return { status: 'unauthorized' };
+      }
       if (res.ok) {
         const data = await res.json();
         if (typeof data.linkedDeviceToken === 'string' && data.linkedDeviceToken.length > 0) {
@@ -469,7 +477,7 @@ class ProfileClientService {
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem(TOKEN_KEY, data.linkedDeviceToken);
             if (data.profile?.playerName) {
-              localStorage.setItem('truco_saved_player_name', data.profile.playerName);
+              localStorage.setItem(SAVED_PLAYER_NAME_KEY, data.profile.playerName);
             }
           }
         }
