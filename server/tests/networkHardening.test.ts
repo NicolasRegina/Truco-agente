@@ -111,9 +111,11 @@ describe('Network hardening, WS limits/heartbeat, async static & gracefulShutdow
         isProduction: true
       });
 
-      // Missing Origin on /api/profile/session rejected in prod
+      // Missing Origin on /api/profile/session and OPTIONS rejected in prod
       const apiNoOrigin = await fetch(`${baseUrl}/api/profile/session`, { method: 'POST' });
       expect(apiNoOrigin.status).toBe(403);
+      const optNoOrigin = await fetch(`${baseUrl}/api/health`, { method: 'OPTIONS' });
+      expect(optNoOrigin.status).toBe(403);
 
       // WS upgrade with disallowed Origin rejected
       await expect(connectWs(wsUrl, 'https://evil.example')).rejects.toThrow(/403/);
@@ -395,6 +397,27 @@ describe('Network hardening, WS limits/heartbeat, async static & gracefulShutdow
       expect(events).toEqual(['server_ws_closed', 'db_closed', 'exit_0']);
       // Already closed, remove from afterEach list
       apps.pop();
+    });
+
+    it('gracefulShutdown safety timeout closes DB and exits even if app.close hangs', async () => {
+      const fakeApp = {
+        close: () => new Promise<void>(() => {}) // Never resolves
+      } as unknown as AppServer;
+      const events: string[] = [];
+
+      await new Promise<void>((resolve) => {
+        const shutdown = createGracefulShutdown(fakeApp, {
+          closeDb: () => events.push('db_closed'),
+          exit: (code) => {
+            events.push(`exit_${code}`);
+            resolve();
+          },
+          timeoutMs: 30
+        });
+        shutdown('SIGTERM');
+      });
+
+      expect(events).toEqual(['db_closed', 'exit_0']);
     });
   });
 });

@@ -103,9 +103,12 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
         return;
       }
 
+      if (msg.type !== 'CHAT_MESSAGE' && msg.type !== 'DRINK_MATE') {
+        rateState.consecutiveViolations = 0;
+      }
+
       switch (msg.type) {
         case 'FIND_MATCH': {
-          rateState.consecutiveViolations = 0;
           const { playerName, config, deviceToken } = msg.payload || {};
           const safeConfig = {
             maxScore: config?.maxScore === 15 ? 15 : 30,
@@ -119,13 +122,11 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
         }
 
         case 'CANCEL_MATCH': {
-          rateState.consecutiveViolations = 0;
           roomManager.cancelMatch(ws);
           break;
         }
 
         case 'CREATE_ROOM': {
-          rateState.consecutiveViolations = 0;
           const { playerName, config, deviceToken } = msg.payload || {};
           const safeConfig = {
             maxScore: config?.maxScore === 15 ? 15 : 30,
@@ -150,7 +151,6 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
         }
 
         case 'JOIN_ROOM': {
-          rateState.consecutiveViolations = 0;
           const { roomId, playerName, deviceToken } = msg.payload || {};
           if (!roomId || typeof roomId !== 'string') {
             roomManager.send(ws, {
@@ -187,7 +187,6 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
         }
 
         case 'RECONNECT': {
-          rateState.consecutiveViolations = 0;
           const { roomId, playerId, token, deviceToken } = msg.payload || {};
           if (!roomId || !playerId || !token) {
             roomManager.send(ws, {
@@ -223,7 +222,6 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
         }
 
         case 'GAME_ACTION': {
-          rateState.consecutiveViolations = 0;
           const session = roomManager.getSessionBySocket(ws);
           if (!session) {
             roomManager.send(ws, { type: 'ERROR', payload: { message: 'No estás en una sala activa' } });
@@ -250,7 +248,6 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
         }
 
         case 'NEXT_HAND': {
-          rateState.consecutiveViolations = 0;
           const session = roomManager.getSessionBySocket(ws);
           if (!session) return;
           const res = roomManager.nextHand(session.room.id, session.role);
@@ -301,7 +298,6 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
         }
 
         case 'LEAVE_ROOM': {
-          rateState.consecutiveViolations = 0;
           roomManager.leaveRoom(ws);
           break;
         }

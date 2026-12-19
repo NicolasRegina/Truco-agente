@@ -155,7 +155,11 @@ export function createStaticFileHandler(staticDir: string, options: StaticServer
       if (canGzip) {
         if (!cached.gzipped) {
           const gzipped = await gzipAsync(cached.raw);
-          if (cache.has(filePath) && cached.byteSize + gzipped.length <= MAX_SINGLE_FILE_CACHE_BYTES * 2) {
+          if (
+            cache.get(filePath) === cached &&
+            !cached.gzipped &&
+            cached.byteSize + gzipped.length <= MAX_SINGLE_FILE_CACHE_BYTES * 2
+          ) {
             cached.gzipped = gzipped;
             cached.byteSize += gzipped.length;
             totalCachedBytes += gzipped.length;

@@ -57,7 +57,6 @@ export interface AppServerOptions {
   trustProxy?: number;
   staticDir?: string;
   heartbeatIntervalMs?: number;
-  shutdownTimeoutMs?: number;
 }
 
 export interface AppServer {
@@ -84,7 +83,17 @@ function resolveAllowedOrigins(options: AppServerOptions, isProduction: boolean)
   return isProduction ? new Set() : new Set(DEFAULT_DEV_ORIGINS);
 }
 
-function resolveTrustProxy(options: AppServerOptions): number {
+function getRequestOrigin(req: http.IncomingMessage): string | null {
+  const rawOrigin = req.headers.origin;
+  return typeof rawOrigin === 'string' && rawOrigin.trim() ? normalizeOrigin(rawOrigin) : null;
+}
+
+function sendJson(res: http.ServerResponse, statusCode: number, body: Record<string, unknown>) {
+  res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+function resolveTrustProxyHops(options: AppServerOptions): number {
   if (typeof options.trustProxy === 'number' && Number.isFinite(options.trustProxy)) {
     return Math.max(0, Math.floor(options.trustProxy));
   }
@@ -119,7 +128,7 @@ function extractBearerToken(req: http.IncomingMessage): string | null {
 export function createAppServer(options: AppServerOptions = {}): AppServer {
   const isProduction = options.isProduction ?? process.env.NODE_ENV === 'production';
   const allowedOrigins = resolveAllowedOrigins(options, isProduction);
-  const trustProxy = resolveTrustProxy(options);
+  const trustProxy = resolveTrustProxyHops(options);
   const serveStaticFile = createStaticFileHandler(options.staticDir ?? clientDistPath);
   const rateLimitMap = new Map<string, RateLimitEntry>();
   const syncRateLimitMap = new Map<string, RateLimitEntry>();
@@ -202,14 +211,12 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
     const pathname = parsedUrl.pathname;
 
     // Strict CORS allowlist (never emit Access-Control-Allow-Origin: *)
-    const rawOrigin = req.headers.origin;
-    const origin = typeof rawOrigin === 'string' && rawOrigin.trim() ? normalizeOrigin(rawOrigin) : null;
+    const origin = getRequestOrigin(req);
     const isHealthPath = pathname === '/health' || pathname === '/api/health';
 
     if (origin) {
       if (!allowedOrigins.has(origin)) {
-        res.writeHead(403, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Origen no permitido' }));
+        sendJson(res, 403, { error: 'Origen no permitido' });
         return;
       }
       res.setHeader('Access-Control-Allow-Origin', origin);
@@ -218,15 +225,13 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     } else if (req.method === 'OPTIONS') {
       if (isProduction) {
-        res.writeHead(403, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Origen requerido' }));
+        sendJson(res, 403, { error: 'Origen requerido' });
         return;
       }
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     } else if (isProduction && pathname.startsWith('/api/') && !isHealthPath) {
-      res.writeHead(403, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Origen requerido' }));
+      sendJson(res, 403, { error: 'Origen requerido' });
       return;
     }
 
@@ -458,8 +463,7 @@ export function createAppServer(options: AppServerOptions = {}): AppServer {
   });
 
   server.on('upgrade', (req, socket, head) => {
-    const rawOrigin = req.headers.origin;
-    const origin = typeof rawOrigin === 'string' && rawOrigin.trim() ? normalizeOrigin(rawOrigin) : null;
+    const origin = getRequestOrigin(req);
     const originAllowed = origin ? allowedOrigins.has(origin) : !isProduction;
 
     if (!originAllowed) {
