@@ -1,35 +1,17 @@
 import { initDatabase, closeDatabase } from './db';
-import { createAppServer, clientDistPath } from './app';
+import { createAppServer, createGracefulShutdown, clientDistPath } from './app';
 
 // Initialize SQLite database
 initDatabase();
 
-const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3001;
+const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3001;
 const app = createAppServer();
 
-// Graceful Shutdown Handlers (SIGTERM / SIGINT)
-let isShuttingDown = false;
-
-function gracefulShutdown(signal: string) {
-  if (isShuttingDown) return;
-  isShuttingDown = true;
-  console.log(`\n[Server] Señal ${signal} recibida. Iniciando cierre ordenado (Graceful Shutdown)...`);
-
-  app.close()
-    .catch((err) => {
-      console.error('[Server] Error durante el cierre:', err);
-    })
-    .finally(() => {
-      closeDatabase();
-      console.log('[Server] Cierre ordenado finalizado.');
-      process.exit(0);
-    });
-
-  setTimeout(() => {
-    closeDatabase();
-    process.exit(0);
-  }, 5000).unref();
-}
+const gracefulShutdown = createGracefulShutdown(app, {
+  closeDb: closeDatabase,
+  exit: (code) => process.exit(code),
+  timeoutMs: 5000
+});
 
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));

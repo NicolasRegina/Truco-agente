@@ -1,11 +1,11 @@
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
-import zlib from 'zlib';
 import { WebSocketServer, WebSocket } from 'ws';
 import { RoomManager } from './roomManager';
 import { setupSocketHandler } from './socketHandler';
 import { ProfileService } from './profileService';
+import { createStaticFileHandler } from './staticServer';
 
 // Resolve client dist path robustly across local run and build dirs
 const clientDistCandidates = [
@@ -15,95 +15,6 @@ const clientDistCandidates = [
   path.resolve(__dirname, '../client/dist')
 ];
 export const clientDistPath = clientDistCandidates.find(p => fs.existsSync(p)) || clientDistCandidates[0];
-
-const MIME_TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon',
-  '.webp': 'image/webp',
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
-  '.ogg': 'audio/ogg',
-  '.txt': 'text/plain; charset=utf-8',
-  '.xml': 'application/xml; charset=utf-8',
-  '.webmanifest': 'application/manifest+json'
-};
-
-function serveStaticFile(req: http.IncomingMessage, res: http.ServerResponse, pathname: string) {
-  if (!fs.existsSync(clientDistPath)) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('404 - Frontend dist no encontrado. Ejecutá npm run build antes de iniciar el servidor.');
-    return;
-  }
-
-  // Remove leading slash and sanitize path
-  let relativePath = pathname.replace(/^\/+/, '');
-  if (!relativePath) {
-    relativePath = 'index.html';
-  }
-
-  let filePath = path.resolve(clientDistPath, relativePath);
-
-  // Security: prevent directory traversal
-  if (!filePath.startsWith(clientDistPath)) {
-    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('403 - Prohibido');
-    return;
-  }
-
-  // If file does not exist or is a directory, fallback to index.html for SPA routing
-  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-    filePath = path.resolve(clientDistPath, 'index.html');
-    if (!fs.existsSync(filePath)) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('404 - No encontrado');
-      return;
-    }
-  }
-
-  const ext = path.extname(filePath).toLowerCase();
-  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-  const isHtml = ext === '.html';
-  const isAsset = filePath.includes(path.join('assets', ''));
-
-  // Cache headers: immutable for fingerprinted assets, no-cache for HTML/SEO
-  const cacheControl = isAsset
-    ? 'public, max-age=31536000, immutable'
-    : isHtml || ext === '.txt' || ext === '.xml'
-    ? 'no-cache, no-store, must-revalidate'
-    : 'public, max-age=86400';
-
-  const acceptEncoding = (req.headers['accept-encoding'] as string) || '';
-  const canGzip = !['.jpg', '.jpeg', '.png', '.webp', '.mp3', '.ogg'].includes(ext) && acceptEncoding.includes('gzip');
-
-  try {
-    const fileBuffer = fs.readFileSync(filePath);
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Cache-Control', cacheControl);
-
-    if (canGzip) {
-      const gzipped = zlib.gzipSync(fileBuffer);
-      res.setHeader('Content-Encoding', 'gzip');
-      res.setHeader('Content-Length', gzipped.length);
-      res.writeHead(200);
-      res.end(gzipped);
-    } else {
-      res.setHeader('Content-Length', fileBuffer.length);
-      res.writeHead(200);
-      res.end(fileBuffer);
-    }
-  } catch (err: any) {
-    res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Error interno del servidor: ' + err.message);
-  }
-}
 
 const MAX_BODY_BYTES = 64 * 1024; // 64 KB max payload limit
 const REMOVED_PROFILE_ENDPOINTS = new Set([
@@ -140,11 +51,62 @@ interface RateLimitEntry {
   resetAt: number;
 }
 
+export interface AppServerOptions {
+  allowedOrigins?: string[];
+  isProduction?: boolean;
+  trustProxy?: number;
+  staticDir?: string;
+  heartbeatIntervalMs?: number;
+  shutdownTimeoutMs?: number;
+}
+
 export interface AppServer {
   server: http.Server;
   wss: WebSocketServer;
   roomManager: RoomManager;
   close: () => Promise<void>;
+}
+
+const DEFAULT_DEV_ORIGINS = ['http://localhost:5173', 'http://localhost:3001'];
+
+function normalizeOrigin(origin: string): string {
+  return origin.trim().replace(/\/+$/, '');
+}
+
+function resolveAllowedOrigins(options: AppServerOptions, isProduction: boolean): Set<string> {
+  if (options.allowedOrigins) {
+    return new Set(options.allowedOrigins.map(normalizeOrigin).filter(Boolean));
+  }
+  const envOrigins = process.env.ALLOWED_ORIGINS;
+  if (envOrigins && envOrigins.trim()) {
+    return new Set(envOrigins.split(',').map(normalizeOrigin).filter(Boolean));
+  }
+  return isProduction ? new Set() : new Set(DEFAULT_DEV_ORIGINS);
+}
+
+function resolveTrustProxy(options: AppServerOptions): number {
+  if (typeof options.trustProxy === 'number' && Number.isFinite(options.trustProxy)) {
+    return Math.max(0, Math.floor(options.trustProxy));
+  }
+  const parsed = Number.parseInt(process.env.TRUST_PROXY || '0', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function resolveClientIp(req: http.IncomingMessage, trustProxy: number): string {
+  const remoteAddress = req.socket.remoteAddress || 'unknown';
+  if (trustProxy <= 0) {
+    return remoteAddress;
+  }
+  const rawXff = req.headers['x-forwarded-for'];
+  const xffStr = Array.isArray(rawXff) ? rawXff.join(',') : rawXff;
+  if (!xffStr) {
+    return remoteAddress;
+  }
+  const hops = xffStr.split(',').map(h => h.trim()).filter(Boolean);
+  if (hops.length === 0) {
+    return remoteAddress;
+  }
+  return hops[Math.max(0, hops.length - trustProxy)];
 }
 
 function extractBearerToken(req: http.IncomingMessage): string | null {
@@ -154,7 +116,11 @@ function extractBearerToken(req: http.IncomingMessage): string | null {
   return match ? match[1] : null;
 }
 
-export function createAppServer(): AppServer {
+export function createAppServer(options: AppServerOptions = {}): AppServer {
+  const isProduction = options.isProduction ?? process.env.NODE_ENV === 'production';
+  const allowedOrigins = resolveAllowedOrigins(options, isProduction);
+  const trustProxy = resolveTrustProxy(options);
+  const serveStaticFile = createStaticFileHandler(options.staticDir ?? clientDistPath);
   const rateLimitMap = new Map<string, RateLimitEntry>();
   const syncRateLimitMap = new Map<string, RateLimitEntry>();
 
@@ -226,16 +192,43 @@ export function createAppServer(): AppServer {
   let wss: WebSocketServer;
 
   const server = http.createServer(async (req, res) => {
-    // CORS and Security Headers
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-
     // Hardening Security Headers
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('X-XSS-Protection', '1; mode=block');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+    const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const pathname = parsedUrl.pathname;
+
+    // Strict CORS allowlist (never emit Access-Control-Allow-Origin: *)
+    const rawOrigin = req.headers.origin;
+    const origin = typeof rawOrigin === 'string' && rawOrigin.trim() ? normalizeOrigin(rawOrigin) : null;
+    const isHealthPath = pathname === '/health' || pathname === '/api/health';
+
+    if (origin) {
+      if (!allowedOrigins.has(origin)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Origen no permitido' }));
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    } else if (req.method === 'OPTIONS') {
+      if (isProduction) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Origen requerido' }));
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    } else if (isProduction && pathname.startsWith('/api/') && !isHealthPath) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Origen requerido' }));
+      return;
+    }
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
@@ -243,11 +236,8 @@ export function createAppServer(): AppServer {
       return;
     }
 
-    const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-    const pathname = parsedUrl.pathname;
-
-    // Rate Limiting check on all API routes
-    const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
+    // Rate Limiting check on all API routes (TRUST_PROXY opt-in)
+    const clientIp = resolveClientIp(req, trustProxy);
     if (pathname.startsWith('/api/') && isRateLimited(clientIp)) {
       res.writeHead(429, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Demasiadas solicitudes. Por favor intentá más tarde.' }));
@@ -450,7 +440,8 @@ export function createAppServer(): AppServer {
 
     // Serve static assets and SPA fallback for all frontend GET/HEAD requests
     if (req.method === 'GET' || req.method === 'HEAD') {
-      serveStaticFile(req, res, pathname);
+      const rawPathname = (req.url || '/').split('?')[0];
+      await serveStaticFile(req, res, rawPathname);
       return;
     }
 
@@ -458,30 +449,128 @@ export function createAppServer(): AppServer {
     res.end('404 - No encontrado');
   });
 
-  wss = new WebSocketServer({ server });
+  wss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 });
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30000;
+  const aliveSockets = new WeakMap<WebSocket, boolean>();
+
+  wss.on('error', (err) => {
+    console.error('[WebSocketServer] Error:', err.message);
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    const rawOrigin = req.headers.origin;
+    const origin = typeof rawOrigin === 'string' && rawOrigin.trim() ? normalizeOrigin(rawOrigin) : null;
+    const originAllowed = origin ? allowedOrigins.has(origin) : !isProduction;
+
+    if (!originAllowed) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
 
   wss.on('connection', (ws) => {
+    aliveSockets.set(ws, true);
+    ws.on('pong', () => {
+      aliveSockets.set(ws, true);
+    });
     setupSocketHandler(ws, roomManager);
   });
 
-  const close = async () => {
-    clearInterval(rateLimitCleanupInterval);
-    roomManager.destroy();
-
+  const heartbeatInterval = setInterval(() => {
     for (const client of wss.clients) {
+      if (aliveSockets.get(client) === false) {
+        client.terminate();
+        continue;
+      }
+      aliveSockets.set(client, false);
       if (client.readyState === WebSocket.OPEN) {
-        client.close(1001, 'Servidor reiniciándose');
+        client.ping();
       }
     }
+  }, heartbeatIntervalMs);
+  heartbeatInterval.unref();
+
+  const close = async () => {
+    clearInterval(rateLimitCleanupInterval);
+    clearInterval(heartbeatInterval);
+    roomManager.destroy();
+
+    const closePromises: Promise<void>[] = [];
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN || client.readyState === WebSocket.CONNECTING) {
+        closePromises.push(
+          new Promise<void>((resolve) => {
+            client.once('close', () => resolve());
+            client.close(1001, 'Servidor reiniciándose');
+          })
+        );
+      }
+    }
+
+    await Promise.all(closePromises);
 
     await new Promise<void>((resolve) => {
       wss.close(() => resolve());
     });
 
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-    });
+    if (server.listening) {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
   };
 
   return { server, wss, roomManager, close };
+}
+
+export interface GracefulShutdownOptions {
+  closeDb: () => void;
+  exit: (code: number) => void;
+  timeoutMs?: number;
+}
+
+export function createGracefulShutdown(
+  app: AppServer,
+  { closeDb, exit, timeoutMs = 5000 }: GracefulShutdownOptions
+): (signal: string) => void {
+  let isShuttingDown = false;
+  let dbClosed = false;
+  let exited = false;
+
+  const finalize = () => {
+    if (!dbClosed) {
+      dbClosed = true;
+      closeDb();
+    }
+    if (!exited) {
+      exited = true;
+      exit(0);
+    }
+  };
+
+  return (signal: string) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    console.log(`\n[Server] Señal ${signal} recibida. Iniciando cierre ordenado (Graceful Shutdown)...`);
+
+    const fallbackTimer = setTimeout(() => {
+      finalize();
+    }, timeoutMs);
+    fallbackTimer.unref();
+
+    app.close()
+      .catch((err) => {
+        console.error('[Server] Error durante el cierre:', err);
+      })
+      .finally(() => {
+        clearTimeout(fallbackTimer);
+        console.log('[Server] Cierre ordenado finalizado.');
+        finalize();
+      });
+  };
 }

@@ -5,7 +5,7 @@ Monorepo con npm workspaces (`core`, `server`, `client`) para un juego de Truco 
 ## Estructura del proyecto
 
 - `core/` (`@truco/core`): motor de reglas (`trucoStateMachine.ts`, `card.ts`, `envido.ts`, `flor.ts`), tipos e IA (`ai/`). Tests con Vitest en `core/tests/`.
-- `server/` (`@truco/server`): servidor HTTP + WebSocket autoritativo (`server.ts`, `roomManager.ts`, `socketHandler.ts`), persistencia SQLite (`db.ts`) y perfiles/misiones/tienda (`profileService.ts`, `missionsPool.ts`).
+- `server/` (`@truco/server`): servidor HTTP + WebSocket autoritativo (`server.ts`, `app.ts`, `staticServer.ts`, `roomManager.ts`, `socketHandler.ts`, `cryptoTokens.ts`), persistencia SQLite (`db.ts`) y perfiles/misiones/tienda (`profileService.ts`, `missionsPool.ts`).
 - `client/` (`@truco/client`): frontend React 19 + Vite + Tailwind CSS (`components/`, `hooks/`, `services/`, `themes/`, `utils/`).
 - `DESIGN.md`: sistema de diseño visual (`npm run lint:design`).
 

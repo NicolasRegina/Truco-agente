@@ -282,9 +282,9 @@ describe('Server-authoritative economy (#11)', () => {
       // Social events: CHAT_MESSAGE and DRINK_MATE (buffered until eligible match end)
       p1.emitClientMessage({ type: 'CHAT_MESSAGE', payload: { text: '¡Buen partido!' } });
       p1.emitClientMessage({ type: 'DRINK_MATE' });
-      // Rapid duplicate DRINK_MATE within 3s must be silently ignored (no blocking ERROR alert, no extra event)
+      // Rapid duplicate DRINK_MATE within 3s is rate-limited with ERROR (1/3s limit per #12)
       p1.emitClientMessage({ type: 'DRINK_MATE' });
-      expect(p1.lastOf('ERROR')).toBeUndefined();
+      expect(p1.lastOf('ERROR')).toBeDefined();
 
       // Not written to SQLite yet (prevents 0-0 quit mission farming)
       expect(getMissionRow(s1.deviceToken, 'picardia_criolla').progress).toBe(0);
