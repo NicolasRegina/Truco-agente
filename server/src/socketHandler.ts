@@ -172,8 +172,12 @@ export function setupSocketHandler(ws: WebSocket, roomManager: RoomManager) {
             return;
           }
 
-          action.player = session.role; // Authoritative player enforcement
-          const res = roomManager.executeAction(session.room.id, session.role, action);
+          const authoritativeAction = {
+            ...action,
+            player: session.role,
+            ...(action.type === 'PLAY_CARD' ? { isCovered: Boolean(action.isCovered) } : {})
+          };
+          const res = roomManager.executeAction(session.room.id, session.role, authoritativeAction);
 
           if (!res.success) {
             roomManager.send(ws, { type: 'ERROR', payload: { message: res.error } });

@@ -1,9 +1,10 @@
 import {
   applyAction,
+  canPlayCovered,
   createInitialGameState,
   GameAction,
   GameState,
-  getAvailableActions,
+  isValidAction,
   MatchConfig,
   PlayerId,
   startNextHand
@@ -32,10 +33,12 @@ export interface GameRoom {
   spectators: { id: string; socket: WebSocket }[];
   turnTimer?: NodeJS.Timeout;
   turnExpiresAt?: number;
+  endedAt?: number;
 }
 
 const TURN_TIMEOUT_MS = 30000; // 30s per turn
-const DISCONNECT_GRACE_MS = 30000; // 30s grace period for reconnects
+export const DISCONNECT_GRACE_MS = 15000; // 15s canonical grace period for Desconexión
+export const FINISHED_ROOM_TTL_MS = 5 * 60 * 1000; // 5m TTL for match_ended rooms
 const ROOM_MAX_IDLE_MS = 1000 * 60 * 60; // 1 hour room GC
 
 export interface QueuedPlayer {
@@ -183,7 +186,7 @@ export class RoomManager {
       };
       room.lastActivity = Date.now();
 
-      (socket as any).currentRoomId = roomId;
+      (socket as any).currentRoomId = room.id;
       (socket as any).currentRole = 'p2';
 
       // Auto start game when 2nd player joins
@@ -199,6 +202,12 @@ export class RoomManager {
     return null;
   }
 
+  private detachSocket(socket?: WebSocket) {
+    if (!socket) return;
+    delete (socket as any).currentRoomId;
+    delete (socket as any).currentRole;
+  }
+
   public reconnect(roomId: string, playerId: PlayerId, token: string, socket: WebSocket): GameRoom | null {
     const room = this.rooms.get(roomId.toUpperCase());
     if (!room) return null;
@@ -211,17 +220,33 @@ export class RoomManager {
       player.disconnectTimeout = undefined;
     }
 
-    (socket as any).currentRoomId = roomId;
-    (socket as any).currentRole = playerId;
-
+    const previousSocket = player.socket;
     player.socket = socket;
     player.connected = true;
+    (socket as any).currentRoomId = room.id;
+    (socket as any).currentRole = playerId;
     room.lastActivity = Date.now();
+
+    if (previousSocket && previousSocket !== socket) {
+      this.detachSocket(previousSocket);
+      if (
+        previousSocket.readyState === WebSocket.OPEN ||
+        previousSocket.readyState === WebSocket.CONNECTING
+      ) {
+        previousSocket.close(1000, 'Reemplazado por nueva conexión');
+      }
+    }
 
     // Notify opponent of reconnection
     this.notifyPlayerReconnected(room, playerId);
 
-    if (room.gameState && !room.gameState.matchWinner && room.gameState.phase !== 'hand_ended') {
+    if (
+      room.gameState &&
+      !room.gameState.matchWinner &&
+      room.gameState.phase !== 'hand_ended' &&
+      room.p1.connected &&
+      Boolean(room.p2?.connected)
+    ) {
       this.resetTurnTimer(room);
     }
 
@@ -229,9 +254,10 @@ export class RoomManager {
   }
 
   public leaveRoom(socket: WebSocket): { success: boolean } {
+    this.cancelMatch(socket);
     const session = this.getSessionBySocket(socket);
     if (!session) {
-      this.cancelMatch(socket);
+      this.detachSocket(socket);
       return { success: false };
     }
 
@@ -240,6 +266,7 @@ export class RoomManager {
     const otherRole: PlayerId = role === 'p1' ? 'p2' : 'p1';
     const otherPlayer = role === 'p1' ? room.p2 : room.p1;
 
+    this.detachSocket(socket);
     if (leaver) {
       leaver.connected = false;
       leaver.socket = undefined;
@@ -251,8 +278,7 @@ export class RoomManager {
 
     // If waiting in room before match start
     if (!room.gameState || !room.p2) {
-      this.clearTurnTimer(room);
-      this.rooms.delete(room.id);
+      this.deleteRoom(room.id);
       return { success: true };
     }
 
@@ -262,6 +288,7 @@ export class RoomManager {
       room.gameState.phase = 'match_ended';
       room.gameState.forfeitWinner = otherRole;
       room.gameState.forfeitReason = 'abandonment';
+      room.endedAt = room.endedAt ?? Date.now();
       room.gameState.logs.push({
         text: `¡${leaver?.name || 'El rival'} abandonó la partida! Ganaste por abandono.`,
         type: 'info'
@@ -272,8 +299,7 @@ export class RoomManager {
 
     // Clean up room if other player is not connected
     if (!otherPlayer || !otherPlayer.connected) {
-      this.clearTurnTimer(room);
-      this.rooms.delete(room.id);
+      this.deleteRoom(room.id);
     }
 
     return { success: true };
@@ -281,6 +307,7 @@ export class RoomManager {
 
   public handleDisconnect(socket: WebSocket): { room?: GameRoom; player?: PlayerSession } {
     this.cancelMatch(socket);
+    this.detachSocket(socket);
     for (const room of this.rooms.values()) {
       if (room.p1.socket === socket) {
         room.p1.connected = false;
@@ -288,23 +315,21 @@ export class RoomManager {
 
         // Waiting room: no P2 yet, clean up immediately
         if (!room.p2) {
-          this.clearTurnTimer(room);
-          this.rooms.delete(room.id);
+          this.deleteRoom(room.id);
           return { room, player: room.p1 };
         }
 
         // Active game: pause timer, notify P2 and schedule 15s forfeit grace
         if (room.gameState && !room.gameState.matchWinner) {
           this.clearTurnTimer(room);
-          this.notifyPlayerDisconnected(room, 'p1', 15);
-          this.scheduleDisconnectForfeit(room, 'p1', 15000);
+          this.notifyPlayerDisconnected(room, 'p1', DISCONNECT_GRACE_MS / 1000);
+          this.scheduleDisconnectForfeit(room, 'p1', DISCONNECT_GRACE_MS);
           return { room, player: room.p1 };
         }
 
         // Match already finished
         if (!room.p2 || !room.p2.connected) {
-          this.clearTurnTimer(room);
-          this.rooms.delete(room.id);
+          this.deleteRoom(room.id);
         }
         return { room, player: room.p1 };
       }
@@ -316,15 +341,14 @@ export class RoomManager {
         // Active game: pause timer, notify P1 and schedule 15s forfeit grace
         if (room.gameState && !room.gameState.matchWinner) {
           this.clearTurnTimer(room);
-          this.notifyPlayerDisconnected(room, 'p2', 15);
-          this.scheduleDisconnectForfeit(room, 'p2', 15000);
+          this.notifyPlayerDisconnected(room, 'p2', DISCONNECT_GRACE_MS / 1000);
+          this.scheduleDisconnectForfeit(room, 'p2', DISCONNECT_GRACE_MS);
           return { room, player: room.p2 };
         }
 
         // Match already finished
         if (!room.p1.connected) {
-          this.clearTurnTimer(room);
-          this.rooms.delete(room.id);
+          this.deleteRoom(room.id);
         }
         return { room, player: room.p2 };
       }
@@ -361,7 +385,7 @@ export class RoomManager {
     }
   }
 
-  private scheduleDisconnectForfeit(room: GameRoom, disconnectedPlayer: PlayerId, graceMs = 15000) {
+  private scheduleDisconnectForfeit(room: GameRoom, disconnectedPlayer: PlayerId, graceMs = DISCONNECT_GRACE_MS) {
     const player = disconnectedPlayer === 'p1' ? room.p1 : room.p2!;
     const otherPlayer = disconnectedPlayer === 'p1' ? room.p2 : room.p1;
     const winner: PlayerId = disconnectedPlayer === 'p1' ? 'p2' : 'p1';
@@ -371,17 +395,22 @@ export class RoomManager {
     }
 
     player.disconnectTimeout = setTimeout(() => {
+      player.disconnectTimeout = undefined;
       if (!player.connected && room.gameState && !room.gameState.matchWinner) {
         room.gameState.matchWinner = winner;
         room.gameState.phase = 'match_ended';
         room.gameState.forfeitWinner = winner;
         room.gameState.forfeitReason = 'disconnect';
+        room.endedAt = room.endedAt ?? Date.now();
         room.gameState.logs.push({
           text: `Partida finalizada por desconexión de ${player.name}. Ganador: ${otherPlayer?.name || 'Oponente'}.`,
           type: 'info'
         });
         this.clearTurnTimer(room);
         this.broadcastState(room);
+      }
+      if (!room.p1.connected && (!room.p2 || !room.p2.connected)) {
+        this.deleteRoom(room.id);
       }
     }, graceMs);
   }
@@ -400,17 +429,43 @@ export class RoomManager {
       return { success: false, error: 'No es tu turno' };
     }
 
-    // Authoritative check: verify action is in getAvailableActions
-    const available = getAvailableActions(room.gameState, playerId);
-    if (!available.includes(action.type)) {
-      return { success: false, error: `Acción ilegal (${action.type}) en este momento` };
+    const authoritativeAction: GameAction = {
+      ...action,
+      player: playerId,
+      ...(action.type === 'PLAY_CARD' ? { isCovered: Boolean(action.isCovered) } : {})
+    };
+
+    // Authoritative validation via @truco/core (ADR-0001: applyAction is a pure no-op on invalid actions)
+    if (!isValidAction(room.gameState, authoritativeAction)) {
+      if (
+        authoritativeAction.type === 'PLAY_CARD' &&
+        authoritativeAction.isCovered &&
+        !canPlayCovered(room.gameState, playerId)
+      ) {
+        return {
+          success: false,
+          error: 'No podés jugar carta tapada en la primera baza antes de resolver Envido y Flor'
+        };
+      }
+
+      if (
+        authoritativeAction.type === 'PLAY_CARD' &&
+        (!authoritativeAction.card || !room.gameState.hands[playerId].some(c => c.id === authoritativeAction.card!.id))
+      ) {
+        return { success: false, error: 'Carta inválida o no pertenece a tu mano' };
+      }
+
+      return { success: false, error: `Acción ilegal (${authoritativeAction.type}) en este momento` };
     }
 
     try {
-      room.gameState = applyAction(room.gameState, action);
+      room.gameState = applyAction(room.gameState, authoritativeAction);
       room.lastActivity = Date.now();
 
       if (room.gameState.phase === 'hand_ended' || room.gameState.phase === 'match_ended') {
+        if (room.gameState.phase === 'match_ended') {
+          room.endedAt = room.endedAt ?? Date.now();
+        }
         this.clearTurnTimer(room);
       } else {
         this.resetTurnTimer(room);
@@ -463,6 +518,9 @@ export class RoomManager {
 
         try {
           room.gameState = applyAction(room.gameState, { type: 'IRSE_AL_MAZO', player: currentTurn });
+          if (room.gameState.phase === 'match_ended') {
+            room.endedAt = room.endedAt ?? Date.now();
+          }
           this.clearTurnTimer(room);
           this.broadcastState(room);
         } catch (e) {
@@ -481,24 +539,28 @@ export class RoomManager {
   }
 
   public getSessionBySocket(socket: WebSocket): { room: GameRoom; role: PlayerId } | null {
-    // 1. Direct socket metadata
+    // 1. Direct socket metadata verified against active room ownership
     const metaRoomId = (socket as any).currentRoomId;
-    const metaRole = (socket as any).currentRole;
-    if (metaRoomId && metaRole) {
-      const room = this.rooms.get(metaRoomId.toUpperCase());
+    const metaRole: PlayerId | undefined = (socket as any).currentRole;
+    if (metaRoomId && (metaRole === 'p1' || metaRole === 'p2')) {
+      const room = this.rooms.get(String(metaRoomId).toUpperCase());
       if (room) {
-        return { room, role: metaRole };
+        const sessionPlayer = metaRole === 'p1' ? room.p1 : room.p2;
+        if (sessionPlayer && sessionPlayer.socket === socket && sessionPlayer.connected) {
+          return { room, role: metaRole };
+        }
       }
+      this.detachSocket(socket);
     }
 
-    // 2. Authoritative room scan
+    // 2. Authoritative room scan (only active connected owners)
     for (const room of this.rooms.values()) {
-      if (room.p1.socket === socket) {
+      if (room.p1.socket === socket && room.p1.connected) {
         (socket as any).currentRoomId = room.id;
         (socket as any).currentRole = 'p1';
         return { room, role: 'p1' };
       }
-      if (room.p2 && room.p2.socket === socket) {
+      if (room.p2 && room.p2.socket === socket && room.p2.connected) {
         (socket as any).currentRoomId = room.id;
         (socket as any).currentRole = 'p2';
         return { room, role: 'p2' };
@@ -527,16 +589,49 @@ export class RoomManager {
     const copy: GameState = JSON.parse(JSON.stringify(gameState));
     const opponent: PlayerId = viewingPlayer === 'p1' ? 'p2' : 'p1';
 
-    // Mask opponent's remaining private hand cards (send only count/placeholders unless game/hand ended)
-    if (copy.phase !== 'hand_ended' && copy.phase !== 'match_ended') {
-      copy.hands[opponent] = copy.hands[opponent].map((c, idx) => ({
-        id: `hidden_card_${idx}`,
-        suit: 'copa',
-        value: 4,
-        rank: 14,
-        envidoValue: 4
-      }));
-    }
+    // Always mask opponent's unplayed hand cards across all phases (including hand_ended / match_ended)
+    copy.hands[opponent] = copy.hands[opponent].map((_, idx) => ({
+      id: `hidden_card_${idx}`,
+      suit: 'copa',
+      value: 4,
+      rank: 1,
+      envidoValue: 0
+    }));
+
+    // Always mask opponent's Carta tapada in playedCards
+    copy.playedCards[opponent] = copy.playedCards[opponent].map((card, idx) =>
+      card.isCovered
+        ? {
+            id: `hidden_covered_${idx}`,
+            suit: 'copa',
+            value: 4,
+            rank: 1,
+            envidoValue: 0,
+            isCovered: true
+          }
+        : card
+    );
+
+    // Always mask opponent's Carta tapada in tricks[].cards
+    copy.tricks = copy.tricks.map((trick) => ({
+      ...trick,
+      cards: trick.cards.map((played, idx) =>
+        played.player === opponent && (played.isCovered || played.card.isCovered)
+          ? {
+              ...played,
+              isCovered: true,
+              card: {
+                id: `hidden_covered_t${trick.number}_${idx}`,
+                suit: 'copa',
+                value: 4,
+                rank: 1,
+                envidoValue: 0,
+                isCovered: true
+              }
+            }
+          : played
+      )
+    }));
 
     return copy;
   }
@@ -586,14 +681,36 @@ export class RoomManager {
   }
 
 
+  private deleteRoom(roomId: string) {
+    const room = this.rooms.get(roomId);
+    if (!room) return;
+    this.clearTurnTimer(room);
+    if (room.p1.disconnectTimeout) {
+      clearTimeout(room.p1.disconnectTimeout);
+      room.p1.disconnectTimeout = undefined;
+    }
+    if (room.p2?.disconnectTimeout) {
+      clearTimeout(room.p2.disconnectTimeout);
+      room.p2.disconnectTimeout = undefined;
+    }
+    this.detachSocket(room.p1.socket);
+    this.detachSocket(room.p2?.socket);
+    this.rooms.delete(roomId);
+  }
+
   private cleanupInactiveRooms() {
     const now = Date.now();
     for (const [id, room] of this.rooms.entries()) {
+      if (room.gameState?.phase === 'match_ended') {
+        const bothDisconnected = !room.p1.connected && (!room.p2 || !room.p2.connected);
+        const ttlExpired = now - (room.endedAt ?? room.lastActivity) >= FINISHED_ROOM_TTL_MS;
+        if (bothDisconnected || ttlExpired) {
+          this.deleteRoom(id);
+        }
+        continue;
+      }
       if (now - room.lastActivity > ROOM_MAX_IDLE_MS) {
-        this.clearTurnTimer(room);
-        if (room.p1.disconnectTimeout) clearTimeout(room.p1.disconnectTimeout);
-        if (room.p2?.disconnectTimeout) clearTimeout(room.p2.disconnectTimeout);
-        this.rooms.delete(id);
+        this.deleteRoom(id);
       }
     }
   }
