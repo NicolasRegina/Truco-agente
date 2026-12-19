@@ -71,3 +71,21 @@ _Avoid_: Carta oculta, al bulto
 **Irse al mazo**:
 Rendición inmediata de la mano actual, otorgando al rival los puntos correspondientes a la mano y a los cantos pendientes o sin resolver.
 _Avoid_: Fold, abandonar mano
+
+## Salas y Sesiones
+
+**Partida pública**:
+Partida en línea emparejada automáticamente entre dos jugadores; es la única modalidad de juego que otorga monedas y progreso en misiones diarias del perfil.
+_Avoid_: Matchmaking, partida ranked
+
+**Sala privada**:
+Partida en línea creada con un código de invitación para jugar con un rival conocido; no otorga monedas ni progreso en misiones diarias.
+_Avoid_: Sala amistosa, custom room
+
+**Abandono**:
+Salida voluntaria de un jugador durante una partida en línea en curso, que adjudica la victoria inmediata al rival.
+_Avoid_: Quit, leave
+
+**Desconexión**:
+Pérdida involuntaria de conexión de un jugador en una partida en línea en curso, que pausa el reloj y otorga un período de gracia de 15 segundos para reconectar antes de adjudicar la partida al rival.
+_Avoid_: Drop, timeout de red
