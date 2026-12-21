@@ -55,6 +55,12 @@ export function useGameEngine({
   const recordedFaltaKeyRef = useRef<string | null>(null);
   const recordedMatchKeyRef = useRef<number | null>(null);
 
+  const resetStatsTracking = useCallback(() => {
+    matchInstanceRef.current += 1;
+    recordedFaltaKeyRef.current = null;
+    recordedMatchKeyRef.current = null;
+  }, []);
+
   // Sync activePlayerId with myPlayerId prop
   useEffect(() => {
     setActivePlayerId(myPlayerId);
@@ -63,16 +69,16 @@ export function useGameEngine({
   // Clean reset when switching to a new offline game
   useEffect(() => {
     if (mode === 'ai' || mode === 'local') {
-      matchInstanceRef.current += 1;
-      recordedFaltaKeyRef.current = null;
-      recordedMatchKeyRef.current = null;
+      resetStatsTracking();
       setGameState(createInitialGameState(config));
       setIsWaitingForOpponent(false);
       setIsSearchingMatch(false);
       setOpponentDisconnected(false);
       setMatchReward(null);
     }
-  }, [mode, config.maxScore, config.withFlor, config.p1Name, config.p2Name]);
+  }, [mode, config.maxScore, config.withFlor, config.p1Name, config.p2Name, resetStatsTracking]);
+
+  const hasFaltaEnvido = gameState.envido.history.includes('falta_envido');
 
   // Track resolved Falta Envido wins once per hand
   useEffect(() => {
@@ -86,7 +92,7 @@ export function useGameEngine({
   }, [
     gameState.envido.isResolved,
     gameState.envido.winner,
-    gameState.envido.history,
+    hasFaltaEnvido,
     gameState.handNumber,
     activePlayerId
   ]);
@@ -120,9 +126,6 @@ export function useGameEngine({
     ws.onopen = async () => {
       setConnected(true);
       setMatchReward(null);
-      matchInstanceRef.current += 1;
-      recordedFaltaKeyRef.current = null;
-      recordedMatchKeyRef.current = null;
       const deviceToken = (await profileService.getOrCreateDeviceToken()) || undefined;
       if (ws.readyState !== WebSocket.OPEN) return;
       if (isMatchmaking) {
@@ -169,16 +172,19 @@ export function useGameEngine({
           setIsSearchingMatch(true);
           setIsWaitingForOpponent(false);
         } else if (msg.type === 'MATCH_FOUND') {
+          resetStatsTracking();
           setIsSearchingMatch(false);
           setOnlineRoomId(msg.payload.roomId);
           if (msg.payload.playerId) {
             setActivePlayerId(msg.payload.playerId);
           }
         } else if (msg.type === 'ROOM_CREATED') {
+          resetStatsTracking();
           setOnlineRoomId(msg.payload.roomId);
           setActivePlayerId('p1');
           setIsWaitingForOpponent(true);
         } else if (msg.type === 'ROOM_JOINED') {
+          resetStatsTracking();
           setOnlineRoomId(msg.payload.roomId);
           if (msg.payload.playerId) {
             setActivePlayerId(msg.payload.playerId);
@@ -287,11 +293,9 @@ export function useGameEngine({
 
   // Restart Match
   const handleRestartMatch = useCallback(() => {
-    matchInstanceRef.current += 1;
-    recordedFaltaKeyRef.current = null;
-    recordedMatchKeyRef.current = null;
+    resetStatsTracking();
     setGameState(createInitialGameState(config));
-  }, [config]);
+  }, [config, resetStatsTracking]);
 
   // Send Chat / Canto
   const handleSendChat = useCallback(

@@ -190,7 +190,7 @@ describe('Ticket #15: client stats extraction and Falta Envido tracking', () => 
     });
     expect(loadPlayerStats().faltaEnvidoWon).toBe(1);
 
-    // Restart match and win another Falta Envido in hand 1 -> increments again
+    // Restart match and win another Falta Envido via NO_QUIERO -> increments again
     act(() => {
       result.current.handleRestartMatch();
     });
@@ -201,6 +201,31 @@ describe('Ticket #15: client stats extraction and Falta Envido tracking', () => 
       result.current.dispatchAction({ type: 'NO_QUIERO', player: 'p2' });
     });
     expect(loadPlayerStats().faltaEnvidoWon).toBe(2);
+
+    // Restart match and win Falta Envido when opponent folds (IRSE_AL_MAZO) while pending -> increments once
+    act(() => {
+      result.current.handleRestartMatch();
+    });
+    act(() => {
+      result.current.dispatchAction({ type: 'CALL_FALTA_ENVIDO', player: 'p1' });
+    });
+    act(() => {
+      result.current.dispatchAction({ type: 'IRSE_AL_MAZO', player: 'p2' });
+    });
+    expect(loadPlayerStats().faltaEnvidoWon).toBe(3);
+
+    // Restart match and accept Falta Envido with QUIERO (match ends immediately in Malas) -> increments for winner only
+    act(() => {
+      result.current.handleRestartMatch();
+    });
+    act(() => {
+      result.current.dispatchAction({ type: 'CALL_FALTA_ENVIDO', player: 'p1' });
+    });
+    act(() => {
+      result.current.dispatchAction({ type: 'QUIERO', player: 'p2' });
+    });
+    const wantWinner = result.current.gameState.envido.winner;
+    expect(loadPlayerStats().faltaEnvidoWon).toBe(wantWinner === 'p1' ? 4 : 3);
   });
 
   it('removes Mentiras rows and shows Falta Envido wins in StatsModal and ProfileBazarModal', () => {

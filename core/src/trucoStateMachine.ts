@@ -616,6 +616,8 @@ export function applyAction(currentState: GameState, action: GameAction): GameSt
         if (state.phase === 'envido_pending' && state.envido.history.length > 0) {
           const stakes = getEnvidoStakes(state.envido.history, state.score, state.config.maxScore);
           envidoPts = stakes.declinedPoints;
+          state.envido.winner = other;
+          state.envido.pointsAwarded = envidoPts;
         }
         state.score[other] += envidoPts;
         state.envido.isResolved = true;
