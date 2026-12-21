@@ -8,6 +8,16 @@ import {
 } from '@truco/core';
 import { getCoachAdvice, type CoachAdvice } from '../src/utils/coachEngine';
 
+const RESOLVED_ENVIDO: GameState['envido'] = {
+  isResolved: true,
+  history: [],
+  currentCall: null,
+  caller: null,
+  challengedPlayer: null,
+  acceptedValue: 0,
+  declinedValue: 0
+};
+
 function makeCard(suit: Suit, value: number, rank: number, envidoValue = value >= 10 ? 0 : value): Card {
   return {
     id: `${suit}_${value}`,
@@ -41,6 +51,7 @@ function assertValidCoachAdvice(state: GameState, player: 'p1' | 'p2', advice: C
   }
   const copy = `${advice.badge} ${advice.title} ${advice.explanation}`;
   expect(copy).not.toMatch(/\bronda\b/i);
+  expect(copy).not.toMatch(/\btantos?\b/i);
   expect(copy).not.toMatch(/\bhidden\b/i);
   expect(copy).not.toMatch(/\b0 de\b/i);
 }
@@ -138,6 +149,13 @@ describe('Ticket #16: coachEngine fixes and invariants', () => {
     const a9 = getCoachAdvice(s9, 'p1');
     expect(a9?.recommendedAction).toBe('NO_QUIERO');
     assertValidCoachAdvice(s9, 'p1', a9);
+
+    // Malformed state: flor_pending when player has no Flor returns null instead of "0 de Flor"
+    const noFlorPending = makeFlorPending(
+      [makeCard('espada', 1, 14), makeCard('oro', 7, 11), makeCard('copa', 4, 1)],
+      ['flor']
+    );
+    expect(getCoachAdvice(noFlorPending, 'p1')).toBeNull();
   });
 
   it('enforces CALL_FLOR / CALL_ENVIDO priority and never suggests illegal calls in truco_pending', () => {
@@ -166,7 +184,7 @@ describe('Ticket #16: coachEngine fixes and invariants', () => {
     expect(aEnvFlor?.recommendedAction).toBe('CALL_FLOR');
     assertValidCoachAdvice(envidoWithFlor, 'p1', aEnvFlor);
 
-    // truco_pending (retruco) in trick 1 with high Envido -> CALL_ENVIDO is ILLEGAL, must NOT be recommended
+    // truco_pending (retruco) in baza 1 with high Envido -> CALL_ENVIDO is ILLEGAL, must NOT be recommended
     const retrucoState = makeState({
       phase: 'truco_pending',
       turn: 'p1',
@@ -237,15 +255,7 @@ describe('Ticket #16: coachEngine fixes and invariants', () => {
       turn: 'p1',
       currentTrickIndex: 1,
       hands: { p1: myHand, p2: [] },
-      envido: {
-        isResolved: true,
-        history: [],
-        currentCall: null,
-        caller: null,
-        challengedPlayer: null,
-        acceptedValue: 0,
-        declinedValue: 0
-      },
+      envido: RESOLVED_ENVIDO,
       tricks: [
         { number: 1, cards: [], winner: 'p2' },
         { number: 2, cards: [{ player: 'p2', card: coveredCard, isCovered: true }], winner: undefined },
@@ -287,15 +297,7 @@ describe('Ticket #16: coachEngine fixes and invariants', () => {
         state: makeState({
           turn: 'p1',
           hands: { p1: [makeCard('espada', 7, 12), makeCard('copa', 4, 1)], p2: [] },
-          envido: {
-            isResolved: true,
-            history: [],
-            currentCall: null,
-            caller: null,
-            challengedPlayer: null,
-            acceptedValue: 0,
-            declinedValue: 0
-          },
+          envido: RESOLVED_ENVIDO,
           tricks: [
             { number: 1, cards: [{ player: 'p2', card: makeCard('oro', 7, 11) }], winner: undefined },
             { number: 2, cards: [], winner: undefined },
@@ -303,22 +305,14 @@ describe('Ticket #16: coachEngine fixes and invariants', () => {
           ]
         })
       },
-      // waiting_action trick 1 leading after winning trick 0
+      // waiting_action baza 2 leading after winning baza 1
       {
         player: 'p1',
         state: makeState({
           turn: 'p1',
           currentTrickIndex: 1,
           hands: { p1: [makeCard('espada', 1, 14), makeCard('copa', 5, 2)], p2: [] },
-          envido: {
-            isResolved: true,
-            history: [],
-            currentCall: null,
-            caller: null,
-            challengedPlayer: null,
-            acceptedValue: 0,
-            declinedValue: 0
-          },
+          envido: RESOLVED_ENVIDO,
           tricks: [
             { number: 1, cards: [], winner: 'p1' },
             { number: 2, cards: [], winner: undefined },
@@ -326,22 +320,14 @@ describe('Ticket #16: coachEngine fixes and invariants', () => {
           ]
         })
       },
-      // waiting_action trick 2 leading
+      // waiting_action baza 3 leading
       {
         player: 'p1',
         state: makeState({
           turn: 'p1',
           currentTrickIndex: 2,
           hands: { p1: [makeCard('copa', 12, 7)], p2: [] },
-          envido: {
-            isResolved: true,
-            history: [],
-            currentCall: null,
-            caller: null,
-            challengedPlayer: null,
-            acceptedValue: 0,
-            declinedValue: 0
-          },
+          envido: RESOLVED_ENVIDO,
           tricks: [
             { number: 1, cards: [], winner: 'p1' },
             { number: 2, cards: [], winner: 'p2' },
