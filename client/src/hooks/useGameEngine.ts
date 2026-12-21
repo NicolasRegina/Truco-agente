@@ -17,6 +17,13 @@ import {
   didPlayerWinFaltaEnvido
 } from '../services/statsService';
 import { profileService } from '../services/profileService';
+import {
+  clearOnlineSession,
+  saveOnlineSession,
+  type StoredOnlineSession
+} from '../services/onlineSessionStorage';
+
+export const DISCONNECT_GRACE_MS = 15_000;
 
 export interface UseGameEngineOptions {
   mode: 'ai' | 'local' | 'online';
@@ -26,6 +33,8 @@ export interface UseGameEngineOptions {
   myPlayerId?: PlayerId;
   isMatchmaking?: boolean;
   wsUrl?: string;
+  initialSession?: StoredOnlineSession | null;
+  onSessionExpired?: (message: string) => void;
 }
 
 export function useGameEngine({
@@ -39,7 +48,9 @@ export function useGameEngine({
     typeof window !== 'undefined'
       ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.port === '5173' ? `${window.location.hostname}:3001` : window.location.host}`
       : 'ws://localhost:3001'
-  )
+  ),
+  initialSession = null,
+  onSessionExpired
 }: UseGameEngineOptions) {
   const [gameState, setGameState] = useState<GameState>(() => createInitialGameState(config));
   const [activePlayerId, setActivePlayerId] = useState<PlayerId>(myPlayerId);
@@ -49,11 +60,40 @@ export function useGameEngine({
   const [isSearchingMatch, setIsSearchingMatch] = useState(false);
   const [opponentDisconnected, setOpponentDisconnected] = useState(false);
   const [opponentGraceSeconds, setOpponentGraceSeconds] = useState(15);
+  const [isReconnecting, setIsReconnecting] = useState(false);
+  const [reconnectSecondsLeft, setReconnectSecondsLeft] = useState(15);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [matchReward, setMatchReward] = useState<{ coinsEarned: number; capped: boolean; reason?: string } | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const matchInstanceRef = useRef(0);
   const recordedFaltaKeyRef = useRef<string | null>(null);
   const recordedMatchKeyRef = useRef<number | null>(null);
+  const activeSessionRef = useRef<StoredOnlineSession | null>(initialSession ?? null);
+  const intentionalCloseRef = useRef(false);
+  const pendingReconnectRef = useRef(false);
+  const reconnectDeadlineRef = useRef<number | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectCountdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const onSessionExpiredRef = useRef(onSessionExpired);
+  onSessionExpiredRef.current = onSessionExpired;
+  const configRef = useRef(config);
+  configRef.current = config;
+
+  const dismissError = useCallback(() => {
+    setErrorMessage(null);
+  }, []);
+
+  const clearReconnectTimers = useCallback(() => {
+    if (reconnectTimerRef.current !== null) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (reconnectCountdownRef.current !== null) {
+      clearInterval(reconnectCountdownRef.current);
+      reconnectCountdownRef.current = null;
+    }
+  }, []);
 
   const resetStatsTracking = useCallback(() => {
     matchInstanceRef.current += 1;
@@ -113,135 +153,313 @@ export function useGameEngine({
   useEffect(() => {
     if (mode !== 'online') return;
 
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
-    } catch (e) {
-      console.error('Error creating WebSocket connection to', wsUrl, e);
-      alert(`No se pudo conectar al servidor de juego en: ${wsUrl}`);
-      return;
-    }
+    intentionalCloseRef.current = false;
+    pendingReconnectRef.current = false;
+    reconnectDeadlineRef.current = null;
+    reconnectAttemptRef.current = 0;
 
-    ws.onopen = async () => {
-      setConnected(true);
-      setMatchReward(null);
-      const deviceToken = (await profileService.getOrCreateDeviceToken()) || undefined;
-      if (ws.readyState !== WebSocket.OPEN) return;
-      if (isMatchmaking) {
-        // Public Matchmaking Queue
-        setIsSearchingMatch(true);
-        setIsWaitingForOpponent(false);
-        ws.send(
-          JSON.stringify({
-            type: 'FIND_MATCH',
-            payload: { playerName: config.p1Name || 'Jugador 1', config, deviceToken }
-          })
-        );
-      } else if (roomId) {
-        // Join existing room
-        setIsWaitingForOpponent(false);
-        setIsSearchingMatch(false);
-        ws.send(
-          JSON.stringify({
-            type: 'JOIN_ROOM',
-            payload: { roomId, playerName: config.p2Name || 'Jugador 2', deviceToken }
-          })
-        );
-      } else {
-        // Create new private room (waiting for P2)
-        setIsWaitingForOpponent(true);
-        setIsSearchingMatch(false);
-        ws.send(
-          JSON.stringify({
-            type: 'CREATE_ROOM',
-            payload: { playerName: config.p1Name || 'Jugador 1', config, deviceToken }
-          })
-        );
+    const expireReconnectSession = (message: string) => {
+      pendingReconnectRef.current = false;
+      intentionalCloseRef.current = true;
+      clearReconnectTimers();
+      reconnectDeadlineRef.current = null;
+      reconnectAttemptRef.current = 0;
+      clearOnlineSession();
+      activeSessionRef.current = null;
+      setIsReconnecting(false);
+      setIsSearchingMatch(false);
+      setErrorMessage(message);
+      onSessionExpiredRef.current?.(message);
+    };
+
+    const ensureCountdownInterval = () => {
+      if (reconnectCountdownRef.current !== null) return;
+      reconnectCountdownRef.current = setInterval(() => {
+        const deadline = reconnectDeadlineRef.current;
+        if (deadline === null) return;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          if (wsRef.current) {
+            const old = wsRef.current;
+            wsRef.current = null;
+            try {
+              old.close();
+            } catch {
+              // Ignore close error on expired reconnect socket
+            }
+          }
+          expireReconnectSession('Se agotó el tiempo de reconexión (15s). La partida finalizó.');
+          return;
+        }
+        setReconnectSecondsLeft(Math.max(1, Math.ceil(remaining / 1000)));
+      }, 500);
+    };
+
+    const persistSessionFromPayload = (payload: any, fallbackPlayerId: PlayerId) => {
+      if (typeof payload?.roomId === 'string' && typeof payload?.token === 'string') {
+        const session: StoredOnlineSession = {
+          roomId: payload.roomId,
+          playerId: payload.playerId || fallbackPlayerId,
+          token: payload.token,
+          isMatchmaking,
+          config: payload.config || configRef.current
+        };
+        activeSessionRef.current = session;
+        saveOnlineSession(session);
       }
     };
 
-    ws.onerror = (event) => {
-      console.error('WebSocket connection error on', wsUrl, event);
-    };
-
-    ws.onmessage = (event) => {
+    const connectSocket = (isReconnectAttempt: boolean) => {
+      let ws: WebSocket;
       try {
-        const msg = JSON.parse(event.data);
-        if (msg.type === 'SEARCHING_MATCH') {
+        ws = new WebSocket(wsUrl);
+        wsRef.current = ws;
+      } catch (e) {
+        console.error('Error creating WebSocket connection to', wsUrl, e);
+        const msg = 'No se pudo conectar al servidor de juego.';
+        if (isReconnectAttempt) {
+          expireReconnectSession(msg);
+        } else {
+          setErrorMessage(msg);
+        }
+        return;
+      }
+
+      ws.onopen = async () => {
+        if (wsRef.current !== ws) return;
+        setConnected(true);
+        const deviceToken = (await profileService.getOrCreateDeviceToken()) || undefined;
+        if (ws.readyState !== WebSocket.OPEN || wsRef.current !== ws) return;
+
+        if (isReconnectAttempt && activeSessionRef.current) {
+          const s = activeSessionRef.current;
+          pendingReconnectRef.current = true;
+          ws.send(
+            JSON.stringify({
+              type: 'RECONNECT',
+              payload: {
+                roomId: s.roomId,
+                playerId: s.playerId,
+                token: s.token,
+                deviceToken
+              }
+            })
+          );
+          return;
+        }
+
+        setMatchReward(null);
+        const currentConfig = configRef.current;
+        if (isMatchmaking) {
           setIsSearchingMatch(true);
           setIsWaitingForOpponent(false);
-        } else if (msg.type === 'MATCH_FOUND') {
-          resetStatsTracking();
+          ws.send(
+            JSON.stringify({
+              type: 'FIND_MATCH',
+              payload: { playerName: currentConfig.p1Name || 'Jugador 1', config: currentConfig, deviceToken }
+            })
+          );
+        } else if (roomId) {
+          setIsWaitingForOpponent(false);
           setIsSearchingMatch(false);
-          setOnlineRoomId(msg.payload.roomId);
-          if (msg.payload.playerId) {
-            setActivePlayerId(msg.payload.playerId);
-          }
-        } else if (msg.type === 'ROOM_CREATED') {
-          resetStatsTracking();
-          setOnlineRoomId(msg.payload.roomId);
-          setActivePlayerId('p1');
+          ws.send(
+            JSON.stringify({
+              type: 'JOIN_ROOM',
+              payload: { roomId, playerName: currentConfig.p2Name || 'Jugador 2', deviceToken }
+            })
+          );
+        } else {
           setIsWaitingForOpponent(true);
-        } else if (msg.type === 'ROOM_JOINED') {
-          resetStatsTracking();
-          setOnlineRoomId(msg.payload.roomId);
-          if (msg.payload.playerId) {
-            setActivePlayerId(msg.payload.playerId);
-          }
-        } else if (msg.type === 'GAME_STATE') {
           setIsSearchingMatch(false);
-          setIsWaitingForOpponent(false); // Game has started!
-          if (msg.payload.yourPlayerId) {
-            setActivePlayerId(msg.payload.yourPlayerId);
-          }
-          if (msg.payload.matchWinner) {
-            setOpponentDisconnected(false);
-          }
-          setGameState(msg.payload);
-        } else if (msg.type === 'PLAYER_DISCONNECTED') {
-          setOpponentDisconnected(true);
-          setOpponentGraceSeconds(msg.payload?.graceSeconds || 15);
-        } else if (msg.type === 'PLAYER_RECONNECTED') {
-          setOpponentDisconnected(false);
-        } else if (msg.type === 'CHAT_BROADCAST') {
-          setGameState((prev) => ({
-            ...prev,
-            logs: [...prev.logs, { text: `${msg.payload.sender}: ${msg.payload.text}`, type: 'canto' }]
-          }));
-        } else if (msg.type === 'MATCH_REWARD') {
-          setMatchReward({
-            coinsEarned: Number(msg.payload?.coinsEarned || 0),
-            capped: Boolean(msg.payload?.capped),
-            reason: msg.payload?.reason
-          });
-          if (msg.payload?.profile) {
-            profileService.applyServerProfile(msg.payload.profile);
-          }
-        } else if (msg.type === 'PROFILE_UPDATED') {
-          if (msg.payload?.profile) {
-            profileService.applyServerProfile(msg.payload.profile);
-          }
-        } else if (msg.type === 'ERROR') {
-          alert(`Error: ${msg.payload.message}`);
+          ws.send(
+            JSON.stringify({
+              type: 'CREATE_ROOM',
+              payload: { playerName: currentConfig.p1Name || 'Jugador 1', config: currentConfig, deviceToken }
+            })
+          );
         }
-      } catch (e) {
-        console.error('Error parsing WS message', e);
-      }
+      };
+
+      ws.onerror = (event) => {
+        console.error('WebSocket connection error on', wsUrl, event);
+      };
+
+      ws.onmessage = (event) => {
+        if (wsRef.current !== ws) return;
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'SEARCHING_MATCH') {
+            setIsSearchingMatch(true);
+            setIsWaitingForOpponent(false);
+          } else if (msg.type === 'MATCH_FOUND') {
+            const wasReconnect = pendingReconnectRef.current;
+            pendingReconnectRef.current = false;
+            clearReconnectTimers();
+            reconnectDeadlineRef.current = null;
+            reconnectAttemptRef.current = 0;
+            setIsReconnecting(false);
+            setErrorMessage(null);
+            if (!wasReconnect) {
+              resetStatsTracking();
+            }
+            setIsSearchingMatch(false);
+            setOnlineRoomId(msg.payload.roomId);
+            if (msg.payload.playerId) {
+              setActivePlayerId(msg.payload.playerId);
+            }
+            persistSessionFromPayload(msg.payload, 'p1');
+          } else if (msg.type === 'ROOM_CREATED') {
+            const wasReconnect = pendingReconnectRef.current;
+            pendingReconnectRef.current = false;
+            clearReconnectTimers();
+            reconnectDeadlineRef.current = null;
+            reconnectAttemptRef.current = 0;
+            setIsReconnecting(false);
+            setErrorMessage(null);
+            if (!wasReconnect) {
+              resetStatsTracking();
+            }
+            setOnlineRoomId(msg.payload.roomId);
+            setActivePlayerId('p1');
+            setIsWaitingForOpponent(true);
+            persistSessionFromPayload(msg.payload, 'p1');
+          } else if (msg.type === 'ROOM_JOINED') {
+            const wasReconnect = pendingReconnectRef.current;
+            pendingReconnectRef.current = false;
+            clearReconnectTimers();
+            reconnectDeadlineRef.current = null;
+            reconnectAttemptRef.current = 0;
+            setIsReconnecting(false);
+            setErrorMessage(null);
+            if (!wasReconnect) {
+              resetStatsTracking();
+            }
+            setOnlineRoomId(msg.payload.roomId);
+            if (msg.payload.playerId) {
+              setActivePlayerId(msg.payload.playerId);
+            }
+            persistSessionFromPayload(msg.payload, msg.payload.playerId || 'p2');
+          } else if (msg.type === 'GAME_STATE') {
+            pendingReconnectRef.current = false;
+            clearReconnectTimers();
+            reconnectDeadlineRef.current = null;
+            reconnectAttemptRef.current = 0;
+            setIsReconnecting(false);
+            setIsSearchingMatch(false);
+            setIsWaitingForOpponent(false);
+            if (msg.payload.yourPlayerId) {
+              setActivePlayerId(msg.payload.yourPlayerId);
+            }
+            if (msg.payload.matchWinner) {
+              setOpponentDisconnected(false);
+              clearOnlineSession();
+              activeSessionRef.current = null;
+              intentionalCloseRef.current = true;
+            }
+            setGameState(msg.payload);
+          } else if (msg.type === 'PLAYER_DISCONNECTED') {
+            setOpponentDisconnected(true);
+            setOpponentGraceSeconds(msg.payload?.graceSeconds || 15);
+          } else if (msg.type === 'PLAYER_RECONNECTED') {
+            setOpponentDisconnected(false);
+          } else if (msg.type === 'CHAT_BROADCAST') {
+            setGameState((prev) => ({
+              ...prev,
+              logs: [...prev.logs, { text: `${msg.payload.sender}: ${msg.payload.text}`, type: 'canto' }]
+            }));
+          } else if (msg.type === 'MATCH_REWARD') {
+            setMatchReward({
+              coinsEarned: Number(msg.payload?.coinsEarned || 0),
+              capped: Boolean(msg.payload?.capped),
+              reason: msg.payload?.reason
+            });
+            if (msg.payload?.profile) {
+              profileService.applyServerProfile(msg.payload.profile);
+            }
+          } else if (msg.type === 'PROFILE_UPDATED') {
+            if (msg.payload?.profile) {
+              profileService.applyServerProfile(msg.payload.profile);
+            }
+          } else if (msg.type === 'ERROR') {
+            const errMsg = msg.payload?.message || 'Error en el servidor de juego.';
+            if (pendingReconnectRef.current) {
+              expireReconnectSession(errMsg);
+              try {
+                ws.close();
+              } catch {
+                // Ignore close errors
+              }
+            } else {
+              setErrorMessage(errMsg);
+            }
+          }
+        } catch (e) {
+          console.error('Error parsing WS message', e);
+        }
+      };
+
+      ws.onclose = () => {
+        if (wsRef.current !== ws) return;
+        setConnected(false);
+
+        if (intentionalCloseRef.current || !activeSessionRef.current) {
+          setIsSearchingMatch(false);
+          return;
+        }
+
+        if (reconnectDeadlineRef.current === null) {
+          reconnectDeadlineRef.current = Date.now() + DISCONNECT_GRACE_MS;
+          reconnectAttemptRef.current = 0;
+        }
+
+        const remainingMs = reconnectDeadlineRef.current - Date.now();
+        if (remainingMs <= 0) {
+          expireReconnectSession('Se agotó el tiempo de reconexión (15s). La partida finalizó.');
+          return;
+        }
+
+        setIsReconnecting(true);
+        setReconnectSecondsLeft(Math.max(1, Math.ceil(remainingMs / 1000)));
+        ensureCountdownInterval();
+
+        const backoffMs = Math.min(500 * Math.pow(2, reconnectAttemptRef.current), 3000, remainingMs);
+        reconnectAttemptRef.current += 1;
+        if (reconnectTimerRef.current !== null) {
+          clearTimeout(reconnectTimerRef.current);
+        }
+        reconnectTimerRef.current = setTimeout(() => {
+          reconnectTimerRef.current = null;
+          if (!intentionalCloseRef.current && activeSessionRef.current) {
+            connectSocket(true);
+          }
+        }, backoffMs);
+      };
     };
 
-    ws.onclose = () => {
-      setConnected(false);
-      setIsSearchingMatch(false);
-    };
+    if (initialSession) {
+      activeSessionRef.current = initialSession;
+      setOnlineRoomId(initialSession.roomId);
+      setActivePlayerId(initialSession.playerId);
+      setIsReconnecting(true);
+      reconnectDeadlineRef.current = Date.now() + DISCONNECT_GRACE_MS;
+      setReconnectSecondsLeft(15);
+      ensureCountdownInterval();
+      connectSocket(true);
+    } else {
+      activeSessionRef.current = null;
+      connectSocket(false);
+    }
 
     return () => {
-      ws.close();
-      if (wsRef.current === ws) {
-        wsRef.current = null;
+      intentionalCloseRef.current = true;
+      clearReconnectTimers();
+      const current = wsRef.current;
+      wsRef.current = null;
+      if (current) {
+        current.close();
       }
     };
-  }, [mode, roomId, isMatchmaking]);
+  }, [mode, roomId, isMatchmaking, wsUrl, initialSession, clearReconnectTimers, resetStatsTracking]);
 
   // ----------------------------------------------------
   // OFFLINE AI TURN LOGIC
@@ -322,14 +540,24 @@ export function useGameEngine({
 
   // Cancel Matchmaking
   const cancelMatchmaking = useCallback(() => {
+    intentionalCloseRef.current = true;
+    clearReconnectTimers();
+    clearOnlineSession();
+    activeSessionRef.current = null;
+    setIsReconnecting(false);
     if (mode === 'online' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'CANCEL_MATCH' }));
     }
     setIsSearchingMatch(false);
-  }, [mode]);
+  }, [mode, clearReconnectTimers]);
 
   // Leave Room / Forfeit
   const handleLeaveRoom = useCallback(() => {
+    intentionalCloseRef.current = true;
+    clearReconnectTimers();
+    clearOnlineSession();
+    activeSessionRef.current = null;
+    setIsReconnecting(false);
     if (mode === 'online' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       try {
         wsRef.current.send(JSON.stringify({ type: 'LEAVE_ROOM' }));
@@ -337,7 +565,7 @@ export function useGameEngine({
         console.error('Error sending LEAVE_ROOM', e);
       }
     }
-  }, [mode]);
+  }, [mode, clearReconnectTimers]);
 
   // Drink Mate (authoritative social mission tracking in online public matches)
   const handleDrinkMate = useCallback(() => {
@@ -355,6 +583,10 @@ export function useGameEngine({
     isSearchingMatch,
     opponentDisconnected,
     opponentGraceSeconds,
+    isReconnecting,
+    reconnectSecondsLeft,
+    errorMessage,
+    dismissError,
     matchReward,
     cancelMatchmaking,
     handleLeaveRoom,

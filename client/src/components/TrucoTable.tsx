@@ -50,6 +50,10 @@ interface TrucoTableProps {
   onlineMatchReward?: { coinsEarned: number; capped: boolean; reason?: string } | null;
   isOnlineMultiplayer?: boolean;
   opponentDisconnected?: boolean;
+  isReconnecting?: boolean;
+  reconnectSecondsLeft?: number;
+  errorMessage?: string | null;
+  onDismissError?: () => void;
   roomId?: string;
   themeId: ThemeId;
 }
@@ -67,6 +71,10 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
   onlineMatchReward = null,
   isOnlineMultiplayer = false,
   opponentDisconnected = false,
+  isReconnecting = false,
+  reconnectSecondsLeft = 15,
+  errorMessage = null,
+  onDismissError,
   roomId,
   themeId
 }) => {
@@ -249,8 +257,24 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
   );
   const mySpeech = lastMyAction ? lastMyAction.text : null;
 
+  const latestLogText = state.logs[state.logs.length - 1]?.text || '';
+  const liveTurnText =
+    state.phase === 'match_ended'
+      ? 'Partida finalizada'
+      : state.phase === 'hand_ended'
+      ? 'Fin de la mano'
+      : isMyTurn
+      ? 'Tu turno'
+      : `Turno de ${oppName}`;
+  const liveAnnouncement = latestLogText ? `${latestLogText}. ${liveTurnText}` : liveTurnText;
+
   return (
     <div className="relative w-full h-[100dvh] flex flex-col bg-stone-950 text-slate-100 overflow-hidden font-sans select-none">
+      {/* Screen-reader live announcer for cantos and turn changes */}
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {liveAnnouncement}
+      </div>
+
       {/* Dynamic Ambient Atmosphere: Tension subtle vignette without aggressive blinking */}
       {isTensionState && (
         <div className="absolute inset-0 pointer-events-none z-20 transition-opacity duration-700 bg-[radial-gradient(ellipse_at_center,transparent_60%,rgba(185,28,28,0.3)_100%)] shadow-[inset_0_0_80px_rgba(185,28,28,0.25)]"></div>
@@ -341,6 +365,37 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
       >
         {/* Overhead tavern spotlight glow */}
         <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[450px] h-[250px] bg-amber-400/15 blur-3xl pointer-events-none rounded-full"></div>
+
+        {/* Local Reconnecting Banner */}
+        {isOnlineMultiplayer && isReconnecting && !state.matchWinner && (
+          <div
+            role="alert"
+            className="absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 bg-amber-950/95 border border-amber-400 text-amber-100 rounded-2xl shadow-2xl flex items-center gap-2 backdrop-blur-md text-xs font-bold"
+          >
+            <RefreshCw className="w-3.5 h-3.5 text-amber-300 animate-spin" />
+            <span>Reconectando... ({reconnectSecondsLeft}s)</span>
+          </div>
+        )}
+
+        {/* Non-blocking Server/Network Error Banner */}
+        {errorMessage && (
+          <div
+            role="alert"
+            className="absolute top-12 sm:top-14 left-1/2 -translate-x-1/2 z-50 max-w-md w-[calc(100%-1.5rem)] px-3.5 py-2 bg-red-950/95 border border-red-500/80 text-red-100 rounded-2xl shadow-2xl flex items-center justify-between gap-2.5 text-xs font-semibold backdrop-blur-md"
+          >
+            <span>{errorMessage}</span>
+            {onDismissError && (
+              <button
+                type="button"
+                onClick={onDismissError}
+                aria-label="Cerrar error"
+                className="p-1 rounded-lg hover:bg-red-900/70 text-red-200 transition-colors shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Opponent Disconnected Banner */}
         {isOnlineMultiplayer && opponentDisconnected && !state.matchWinner && (

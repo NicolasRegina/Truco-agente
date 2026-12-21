@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { MatchConfig, BotDifficulty, PlayerId } from '@truco/core';
 import { Lobby } from './components/Lobby';
 import { TrucoTable } from './components/TrucoTable';
@@ -7,37 +7,55 @@ import { MatchmakingModal } from './components/MatchmakingModal';
 import { ThemeId } from './themes/types';
 import { useGameEngine } from './hooks/useGameEngine';
 import { profileService } from './services/profileService';
+import {
+  clearOnlineSession,
+  loadOnlineSession,
+  type StoredOnlineSession
+} from './services/onlineSessionStorage';
 
 type Screen = 'lobby' | 'game';
 
+function readInitialInviteRoom(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const room = params.get('room') || params.get('mesa');
+  return room ? room.trim().toUpperCase() : null;
+}
+
 export const App: React.FC = () => {
-  const [screen, setScreen] = useState<Screen>('lobby');
-  const [gameMode, setGameMode] = useState<'ai' | 'online'>('ai');
-  const [isMatchmaking, setIsMatchmaking] = useState(false);
+  const [invitedRoomId, setInvitedRoomId] = useState<string | null>(readInitialInviteRoom);
+  const [recoverySession, setRecoverySession] = useState<StoredOnlineSession | null>(() => {
+    if (readInitialInviteRoom()) return null;
+    return loadOnlineSession();
+  });
+  const [lobbyNotice, setLobbyNotice] = useState<string | null>(null);
+  const [screen, setScreen] = useState<Screen>(() => (recoverySession ? 'game' : 'lobby'));
+  const [gameMode, setGameMode] = useState<'ai' | 'online'>(() => (recoverySession ? 'online' : 'ai'));
+  const [isMatchmaking, setIsMatchmaking] = useState<boolean>(() => Boolean(recoverySession?.isMatchmaking));
   // Enforce authentic gaucho criollo deck until other themes have complete 40-card illustrations
   const [themeId] = useState<ThemeId>('gaucho');
-  const [config, setConfig] = useState<MatchConfig>(() => ({
-    maxScore: 30,
-    withFlor: false,
-    p1Name: (typeof localStorage !== 'undefined' && localStorage.getItem('truco_saved_player_name')) || profileService.getCached()?.playerName || 'Jugador 1',
-    p2Name: 'Rodri De Paul'
-  }));
-  const [aiDifficulty, setAiDifficulty] = useState<BotDifficulty>('medio');
-  const [onlineRoomId, setOnlineRoomId] = useState<string | undefined>(undefined);
-  const [myPlayerId, setMyPlayerId] = useState<PlayerId>('p1');
-
-  // Deep-linking invitation support (?room=ABCD or ?mesa=ABCD)
-  const [invitedRoomId, setInvitedRoomId] = useState<string | null>(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const room = params.get('room') || params.get('mesa');
-      return room ? room.trim().toUpperCase() : null;
+  const [config, setConfig] = useState<MatchConfig>(() =>
+    recoverySession?.config || {
+      maxScore: 30,
+      withFlor: false,
+      p1Name: (typeof localStorage !== 'undefined' && localStorage.getItem('truco_saved_player_name')) || profileService.getCached()?.playerName || 'Jugador 1',
+      p2Name: 'Rodri De Paul'
     }
-    return null;
-  });
+  );
+  const [aiDifficulty, setAiDifficulty] = useState<BotDifficulty>('medio');
+  const [onlineRoomId, setOnlineRoomId] = useState<string | undefined>(() => recoverySession?.roomId);
+  const [myPlayerId, setMyPlayerId] = useState<PlayerId>(() => recoverySession?.playerId || 'p1');
   const [inviteName, setInviteName] = useState<string>(() => {
     return (typeof localStorage !== 'undefined' && localStorage.getItem('truco_saved_player_name')) || profileService.getCached()?.playerName || 'Nico';
   });
+
+  const handleSessionExpired = useCallback((message: string) => {
+    setRecoverySession(null);
+    setIsMatchmaking(false);
+    setOnlineRoomId(undefined);
+    setScreen('lobby');
+    setLobbyNotice(message);
+  }, []);
 
   const {
     gameState,
@@ -46,6 +64,10 @@ export const App: React.FC = () => {
     isWaitingForOpponent,
     isSearchingMatch,
     opponentDisconnected,
+    isReconnecting,
+    reconnectSecondsLeft,
+    errorMessage,
+    dismissError,
     matchReward,
     cancelMatchmaking,
     handleLeaveRoom,
@@ -60,7 +82,9 @@ export const App: React.FC = () => {
     aiDifficulty,
     roomId: onlineRoomId,
     myPlayerId,
-    isMatchmaking
+    isMatchmaking,
+    initialSession: recoverySession,
+    onSessionExpired: handleSessionExpired
   });
 
   const getEffectivePlayerName = (name?: string) => {
@@ -68,6 +92,10 @@ export const App: React.FC = () => {
   };
 
   const handleStartAiGame = (matchConfig: MatchConfig, difficulty: BotDifficulty, playerName: string) => {
+    clearOnlineSession();
+    setRecoverySession(null);
+    setLobbyNotice(null);
+    dismissError();
     const isDif = difficulty === 'dificil' || difficulty === 'canchero';
     const isMed = difficulty === 'medio' || difficulty === 'intermedio';
     const botLabel = isDif ? 'Difícil' : isMed ? 'Medio' : 'Fácil';
@@ -86,6 +114,10 @@ export const App: React.FC = () => {
   };
 
   const handleStartMatchmaking = (matchConfig: MatchConfig, playerName: string) => {
+    clearOnlineSession();
+    setRecoverySession(null);
+    setLobbyNotice(null);
+    dismissError();
     const effectiveName = getEffectivePlayerName(playerName);
     setConfig({
       ...matchConfig,
@@ -100,6 +132,10 @@ export const App: React.FC = () => {
   };
 
   const handleCreateOnlineRoom = (matchConfig: MatchConfig, playerName: string) => {
+    clearOnlineSession();
+    setRecoverySession(null);
+    setLobbyNotice(null);
+    dismissError();
     const effectiveName = getEffectivePlayerName(playerName);
     setConfig({
       ...matchConfig,
@@ -114,6 +150,10 @@ export const App: React.FC = () => {
   };
 
   const handleJoinOnlineRoom = (roomId: string, playerName: string) => {
+    clearOnlineSession();
+    setRecoverySession(null);
+    setLobbyNotice(null);
+    dismissError();
     setConfig((prev) => ({
       ...prev,
       p2Name: playerName
@@ -126,6 +166,9 @@ export const App: React.FC = () => {
   };
 
   const handleBackToLobby = () => {
+    clearOnlineSession();
+    setRecoverySession(null);
+    dismissError();
     if (isMatchmaking) {
       cancelMatchmaking();
     }
@@ -146,6 +189,8 @@ export const App: React.FC = () => {
           onCreateOnlineRoom={handleCreateOnlineRoom}
           onJoinOnlineRoom={handleJoinOnlineRoom}
           currentThemeId={themeId}
+          notice={lobbyNotice}
+          onDismissNotice={() => setLobbyNotice(null)}
         />
 
         {invitedRoomId && (
@@ -218,26 +263,49 @@ export const App: React.FC = () => {
     );
   }
 
+  const overlayErrorBanner = errorMessage ? (
+    <div
+      role="alert"
+      className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] max-w-md w-[calc(100%-2rem)] bg-red-950/95 border border-red-500/80 text-red-100 rounded-2xl px-4 py-2.5 text-xs font-semibold shadow-2xl flex items-center justify-between gap-3"
+    >
+      <span>{errorMessage}</span>
+      <button
+        type="button"
+        onClick={dismissError}
+        aria-label="Cerrar error"
+        className="px-2 py-0.5 rounded-lg bg-red-900/70 hover:bg-red-800 text-red-100 font-bold"
+      >
+        ✕
+      </button>
+    </div>
+  ) : null;
+
   // If in online mode and searching for a public match, show MatchmakingModal!
-  if (gameMode === 'online' && isMatchmaking && (isSearchingMatch || !serverRoomId)) {
+  if (gameMode === 'online' && isMatchmaking && !recoverySession && (isSearchingMatch || !serverRoomId)) {
     return (
-      <MatchmakingModal
-        playerName={config.p1Name || 'Jugador 1'}
-        config={config}
-        onCancel={handleBackToLobby}
-      />
+      <>
+        {overlayErrorBanner}
+        <MatchmakingModal
+          playerName={config.p1Name || 'Jugador 1'}
+          config={config}
+          onCancel={handleBackToLobby}
+        />
+      </>
     );
   }
 
   // If in online private room and waiting for second player to connect, show Waiting Room screen!
-  if (gameMode === 'online' && !isMatchmaking && isWaitingForOpponent) {
+  if (gameMode === 'online' && !isMatchmaking && !recoverySession && isWaitingForOpponent) {
     return (
-      <WaitingRoom
-        roomId={serverRoomId || onlineRoomId || '...'}
-        config={config}
-        playerName={config.p1Name || 'Jugador 1'}
-        onCancel={handleBackToLobby}
-      />
+      <>
+        {overlayErrorBanner}
+        <WaitingRoom
+          roomId={serverRoomId || onlineRoomId || '...'}
+          config={config}
+          playerName={config.p1Name || 'Jugador 1'}
+          onCancel={handleBackToLobby}
+        />
+      </>
     );
   }
 
@@ -255,6 +323,10 @@ export const App: React.FC = () => {
       onlineMatchReward={matchReward}
       isOnlineMultiplayer={gameMode === 'online'}
       opponentDisconnected={opponentDisconnected}
+      isReconnecting={isReconnecting}
+      reconnectSecondsLeft={reconnectSecondsLeft}
+      errorMessage={errorMessage}
+      onDismissError={dismissError}
       roomId={serverRoomId || onlineRoomId}
       themeId={themeId}
     />
