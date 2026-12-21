@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { soundFx } from '../utils/soundController';
 import { MatePreview, CardBackPreview, BorderPreview, TitlePreview } from './BazarVisualPreviews';
+import { ModalDialog } from './ModalDialog';
 
 interface ProfileBazarModalProps {
   profile: PlayerProfile;
@@ -279,8 +280,13 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-2.5 sm:p-4 animate-speech">
-      <div className="bg-stone-950 border border-amber-500/50 rounded-2xl sm:rounded-3xl max-w-2xl w-full text-amber-100 shadow-2xl flex flex-col h-[82dvh] sm:h-[76vh] max-h-[86dvh] sm:max-h-[78vh] overflow-hidden">
+    <ModalDialog
+      onClose={onClose}
+      labelledBy="profile-bazar-title"
+      lightDismiss
+      className="w-full max-w-2xl"
+    >
+      <div className="bg-stone-950 border border-amber-500/50 rounded-2xl sm:rounded-3xl max-w-2xl w-full text-amber-100 shadow-2xl flex flex-col h-[82dvh] sm:h-[76vh] max-h-[86dvh] sm:max-h-[78vh] overflow-hidden animate-speech">
         
         {/* Header Bar */}
         <div className="flex items-center justify-between px-3.5 sm:px-6 py-2 sm:py-2.5 border-b border-amber-900/60 bg-gradient-to-r from-stone-900 via-stone-950 to-stone-900 shrink-0">
@@ -289,7 +295,7 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
               <User className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
             <div>
-              <h2 className="text-sm sm:text-lg font-black text-amber-300 font-headline tracking-wide">
+              <h2 id="profile-bazar-title" className="text-sm sm:text-lg font-black text-amber-300 font-headline tracking-wide">
                 Perfil & Tienda
               </h2>
               <span className="text-[10px] sm:text-[11px] text-amber-200/80 flex items-center gap-1 font-mono">
@@ -302,7 +308,9 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
           </div>
 
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Cerrar perfil y tienda"
             className="p-1.5 rounded-full bg-stone-800/80 hover:bg-stone-700 text-stone-300 transition-colors"
           >
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
@@ -371,7 +379,11 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
                 {editingName ? (
                   <div className="flex flex-col gap-1 mb-1 items-center sm:items-start animate-speech">
                     <div className="flex items-center gap-1.5">
+                      <label htmlFor="profile-nickname-input" className="sr-only">
+                        Apodo de jugador
+                      </label>
                       <input
+                        id="profile-nickname-input"
                         type="text"
                         value={nameInput}
                         onChange={(e) => setNameInput(e.target.value)}
@@ -387,7 +399,7 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
                           }
                           if (e.key === 'Escape') setEditingName(false);
                         }}
-                        className="bg-black/90 border border-amber-500 rounded-xl px-3 py-1 text-sm font-black text-amber-200 focus:outline-none ring-2 ring-amber-400 w-44 sm:w-52"
+                        className="bg-black/90 border border-amber-500 rounded-xl px-3 py-1 text-sm font-black text-amber-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 ring-2 ring-amber-400 w-44 sm:w-52"
                       />
                       <button
                         onClick={handleSaveName}
@@ -606,20 +618,21 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
 
               {/* INPUT CODE ON RECEIVING DEVICE */}
               <div className="pt-1 space-y-2">
-                <span className="text-[10px] text-stone-400 block">
+                <label htmlFor="profile-sync-code-input" className="text-[10px] text-stone-400 block">
                   O si tenés un código generado desde otro celular, ingresalo acá:
-                </span>
+                </label>
                 <p className="text-[10px] text-amber-200 bg-amber-950/50 border border-amber-600/40 rounded-lg px-2.5 py-1.5 leading-snug">
                   ⚠️ Al vincular este dispositivo, perderás todas tus monedas, artículos y misiones actuales de este dispositivo y adoptarás la cuenta del otro dispositivo.
                 </p>
                 <form onSubmit={handleTargetLinkSubmit} className="flex gap-2">
                   <input
+                    id="profile-sync-code-input"
                     type="text"
                     placeholder="Ej: TRUCO-XXXXXX"
                     value={inputSyncCode}
                     onChange={(e) => setInputSyncCode(e.target.value.toUpperCase())}
                     disabled={targetWaiting}
-                    className="flex-1 bg-black/60 border border-amber-900/50 rounded-xl px-3 py-1.5 text-xs text-amber-100 placeholder-stone-500 focus:outline-none focus:border-amber-400 uppercase font-mono"
+                    className="flex-1 bg-black/60 border border-amber-900/50 rounded-xl px-3 py-1.5 text-xs text-amber-100 placeholder-stone-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 focus-visible:border-amber-400 uppercase font-mono"
                   />
                   <button
                     type="submit"
@@ -882,6 +895,6 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
           </div>
         )}
       </div>
-    </div>
+    </ModalDialog>
   );
 };

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Trophy, Flame, CheckCircle2, X } from 'lucide-react';
 import type { PlayerStats } from '../services/statsService';
+import { ModalDialog } from './ModalDialog';
 
 interface StatsModalProps {
   stats: PlayerStats;
@@ -11,11 +12,18 @@ export const StatsModal: React.FC<StatsModalProps> = ({ stats, onClose }) => {
   const winRate = stats.gamesPlayed > 0 ? Math.round((stats.gamesWon / stats.gamesPlayed) * 100) : 0;
 
   return (
-    <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-speech">
-      <div className="bg-wood-border max-w-sm sm:max-w-md w-full rounded-3xl p-5 sm:p-6 shadow-2xl border-2 border-amber-500/60 text-amber-100 relative">
+    <ModalDialog
+      onClose={onClose}
+      labelledBy="stats-modal-title"
+      lightDismiss
+      className="w-full max-w-sm sm:max-w-md"
+    >
+      <div className="bg-wood-border max-w-sm sm:max-w-md w-full rounded-3xl p-5 sm:p-6 shadow-2xl border-2 border-amber-500/60 text-amber-100 relative animate-speech">
         {/* Close button */}
         <button
+          type="button"
           onClick={onClose}
+          aria-label="Cerrar estadísticas"
           className="absolute top-4 right-4 p-1.5 rounded-full bg-stone-800/80 hover:bg-stone-700 text-stone-300 transition-colors"
         >
           <X className="w-5 h-5" />
@@ -24,7 +32,7 @@ export const StatsModal: React.FC<StatsModalProps> = ({ stats, onClose }) => {
         {/* Title */}
         <div className="flex items-center gap-2 mb-4">
           <Trophy className="w-6 h-6 text-amber-400" />
-          <h3 className="text-xl font-black text-amber-300">Estadísticas Criollas</h3>
+          <h2 id="stats-modal-title" className="text-xl font-black text-amber-300">Estadísticas Criollas</h2>
         </div>
 
         {/* Grid Stats */}
@@ -63,12 +71,13 @@ export const StatsModal: React.FC<StatsModalProps> = ({ stats, onClose }) => {
         </div>
 
         <button
+          type="button"
           onClick={onClose}
           className="w-full py-3 mt-4 bg-amber-500 hover:bg-amber-400 text-stone-950 font-extrabold text-sm rounded-xl shadow transition-all"
         >
           Entendido
         </button>
       </div>
-    </div>
+    </ModalDialog>
   );
 };

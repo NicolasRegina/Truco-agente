@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { BookOpen, X, Sparkles } from 'lucide-react';
+import { ModalDialog } from './ModalDialog';
 
 interface RulesModalProps {
   onClose: () => void;
@@ -9,8 +10,13 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
   const [activeTab, setActiveTab] = useState<'hierarchy' | 'envido' | 'cantos' | 'senas'>('hierarchy');
 
   return (
-    <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-2.5 sm:p-4 animate-speech">
-      <div className="bg-stone-950 border border-amber-500/50 rounded-2xl sm:rounded-3xl max-w-2xl w-full text-amber-100 shadow-2xl flex flex-col h-[84dvh] sm:h-[78vh] max-h-[88dvh] sm:max-h-[82vh] overflow-hidden">
+    <ModalDialog
+      onClose={onClose}
+      labelledBy="rules-modal-title"
+      lightDismiss
+      className="w-full max-w-2xl"
+    >
+      <div className="bg-stone-950 border border-amber-500/50 rounded-2xl sm:rounded-3xl max-w-2xl w-full text-amber-100 shadow-2xl flex flex-col h-[84dvh] sm:h-[78vh] max-h-[88dvh] sm:max-h-[82vh] overflow-hidden animate-speech">
         {/* Header */}
         <div className="flex items-center justify-between px-4 sm:px-6 py-2.5 sm:py-3 border-b border-amber-900/60 bg-gradient-to-r from-stone-900 via-stone-950 to-stone-900 shrink-0">
           <div className="flex items-center gap-2.5">
@@ -18,7 +24,7 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
               <BookOpen className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-base sm:text-lg font-black tracking-wider text-amber-200 uppercase font-serif">
+              <h2 id="rules-modal-title" className="text-base sm:text-lg font-black tracking-wider text-amber-200 uppercase font-serif">
                 Manual de la Pulpería
               </h2>
               <p className="text-[11px] text-amber-400/80">
@@ -27,7 +33,9 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Cerrar manual"
             className="w-8 h-8 rounded-xl bg-stone-900 hover:bg-stone-800 text-stone-400 hover:text-white flex items-center justify-center border border-stone-800 transition-colors"
           >
             <X className="w-4 h-4" />
@@ -384,6 +392,6 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
           )}
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 };

@@ -4,6 +4,7 @@ import { Lobby } from './components/Lobby';
 import { TrucoTable } from './components/TrucoTable';
 import { WaitingRoom } from './components/WaitingRoom';
 import { MatchmakingModal } from './components/MatchmakingModal';
+import { ModalDialog } from './components/ModalDialog';
 import { ThemeId } from './themes/types';
 import { useGameEngine } from './hooks/useGameEngine';
 import { profileService } from './services/profileService';
@@ -187,72 +188,81 @@ export const App: React.FC = () => {
           onDismissNotice={() => setLobbyNotice(null)}
         />
 
-        {invitedRoomId && (
-          <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-4 animate-speech">
-            <div className="bg-stone-950 border-2 border-amber-500/80 rounded-3xl max-w-sm w-full p-6 text-center text-amber-100 shadow-[0_20px_50px_rgba(0,0,0,0.9)] flex flex-col items-center gap-4">
-              <div className="w-16 h-16 rounded-2xl bg-amber-500/20 border-2 border-amber-400 flex items-center justify-center text-3xl shadow-lg">
-                🧉
-              </div>
-              <div>
-                <span className="text-[10px] font-black tracking-wider uppercase text-amber-400 block mb-1">
-                  Desafío Criollo Recibido
-                </span>
-                <h2 className="text-xl font-black text-amber-200 font-headline">
-                  ¡Te invitaron a una mesa!
-                </h2>
-                <p className="text-xs text-stone-300 mt-1">
-                  Mesa de juego: <strong className="text-amber-400 font-mono tracking-wider">{invitedRoomId}</strong>
-                </p>
-              </div>
+        {invitedRoomId && (() => {
+          const handleRejectInvite = () => {
+            setInvitedRoomId(null);
+            if (typeof window !== 'undefined' && window.history.replaceState) {
+              window.history.replaceState({}, document.title, window.location.pathname);
+            }
+          };
 
-              <div className="w-full text-left">
-                <label className="text-[11px] font-bold text-amber-300/90 block mb-1">
-                  Tu apodo para la mesa:
-                </label>
-                <input
-                  type="text"
-                  value={inviteName}
-                  onChange={(e) => setInviteName(e.target.value)}
-                  maxLength={15}
-                  className="w-full bg-black/60 border border-amber-900/60 rounded-xl px-3 py-2 text-sm font-bold text-amber-200 focus:outline-none focus:border-amber-400"
-                />
-              </div>
+          return (
+            <ModalDialog
+              onClose={handleRejectInvite}
+              labelledBy="invite-modal-title"
+              lightDismiss={false}
+              className="w-full max-w-sm"
+            >
+              <div className="bg-stone-950 border-2 border-amber-500/80 rounded-3xl max-w-sm w-full p-6 text-center text-amber-100 shadow-[0_20px_50px_rgba(0,0,0,0.9)] flex flex-col items-center gap-4 animate-speech">
+                <div className="w-16 h-16 rounded-2xl bg-amber-500/20 border-2 border-amber-400 flex items-center justify-center text-3xl shadow-lg">
+                  🧉
+                </div>
+                <div>
+                  <span className="text-[10px] font-black tracking-wider uppercase text-amber-400 block mb-1">
+                    Desafío Criollo Recibido
+                  </span>
+                  <h2 id="invite-modal-title" className="text-xl font-black text-amber-200 font-headline">
+                    ¡Te invitaron a una mesa!
+                  </h2>
+                  <p className="text-xs text-stone-300 mt-1">
+                    Mesa de juego: <strong className="text-amber-400 font-mono tracking-wider">{invitedRoomId}</strong>
+                  </p>
+                </div>
 
-              <div className="w-full flex flex-col gap-2 pt-1">
-                <button
-                  onClick={() => {
-                    const effective = inviteName.trim() || 'Jugador 2';
-                    if (typeof localStorage !== 'undefined') {
-                      localStorage.setItem('truco_saved_player_name', effective);
-                    }
-                    profileService.updatePlayerName(effective);
-                    const room = invitedRoomId;
-                    setInvitedRoomId(null);
-                    if (typeof window !== 'undefined' && window.history.replaceState) {
-                      window.history.replaceState({}, document.title, window.location.pathname);
-                    }
-                    handleJoinOnlineRoom(room, effective);
-                  }}
-                  className="w-full py-3 px-4 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 text-stone-950 font-black text-sm rounded-xl shadow-xl transition-all active:scale-95 flex items-center justify-center gap-2"
-                >
-                  <span>¡Aceptar y Entrar a Jugar!</span>
-                </button>
+                <div className="w-full text-left">
+                  <label htmlFor="invite-player-name" className="text-[11px] font-bold text-amber-300/90 block mb-1">
+                    Tu apodo para la mesa:
+                  </label>
+                  <input
+                    id="invite-player-name"
+                    type="text"
+                    value={inviteName}
+                    onChange={(e) => setInviteName(e.target.value)}
+                    maxLength={15}
+                    className="w-full bg-black/60 border border-amber-900/60 rounded-xl px-3 py-2 text-sm font-bold text-amber-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 focus-visible:border-amber-400"
+                  />
+                </div>
 
-                <button
-                  onClick={() => {
-                    setInvitedRoomId(null);
-                    if (typeof window !== 'undefined' && window.history.replaceState) {
-                      window.history.replaceState({}, document.title, window.location.pathname);
-                    }
-                  }}
-                  className="w-full py-2 text-xs text-stone-400 hover:text-stone-200 transition-colors"
-                >
-                  Rechazar e ir al Menú
-                </button>
+                <div className="w-full flex flex-col gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const effective = inviteName.trim() || 'Jugador 2';
+                      if (typeof localStorage !== 'undefined') {
+                        localStorage.setItem('truco_saved_player_name', effective);
+                      }
+                      profileService.updatePlayerName(effective);
+                      const room = invitedRoomId;
+                      handleRejectInvite();
+                      handleJoinOnlineRoom(room, effective);
+                    }}
+                    className="w-full py-3 px-4 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 text-stone-950 font-black text-sm rounded-xl shadow-xl transition-transform active:scale-95 flex items-center justify-center gap-2"
+                  >
+                    <span>¡Aceptar y Entrar a Jugar!</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleRejectInvite}
+                    className="w-full py-2 text-xs text-stone-400 hover:text-stone-200 transition-colors"
+                  >
+                    Rechazar e ir al Menú
+                  </button>
+                </div>
               </div>
-            </div>
-          </div>
-        )}
+            </ModalDialog>
+          );
+        })()}
       </div>
     );
   }

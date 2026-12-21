@@ -523,7 +523,7 @@ export const Lobby: React.FC<LobbyProps> = ({
               onBlur={handlePlayerNameBlur}
               placeholder="Ingresá tu apodo"
               maxLength={15}
-              className={`w-full bg-black/60 border rounded-xl px-3.5 py-2 text-amber-100 text-sm font-semibold focus:outline-none focus:ring-2 shadow-inner transition-colors ${
+              className={`w-full bg-black/60 border rounded-xl px-3.5 py-2 text-amber-100 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 focus:ring-2 shadow-inner transition-colors ${
                 nameError
                   ? 'border-red-500/90 focus:ring-red-500/80 bg-red-950/20'
                   : 'border-amber-700/60 focus:ring-amber-400 focus:border-transparent placeholder:text-stone-500'
@@ -557,7 +557,7 @@ export const Lobby: React.FC<LobbyProps> = ({
               }}
               placeholder="EJ: ABC123"
               maxLength={6}
-              className={`w-full bg-black/70 border-2 rounded-xl px-3.5 py-2 text-amber-200 text-center font-mono text-base sm:text-lg tracking-widest font-black focus:outline-none focus:ring-2 placeholder:text-stone-600 shadow-inner ${
+              className={`w-full bg-black/70 border-2 rounded-xl px-3.5 py-2 text-amber-200 text-center font-mono text-base sm:text-lg tracking-widest font-black focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 focus:ring-2 placeholder:text-stone-600 shadow-inner ${
                 roomCodeError ? 'border-red-500 focus:ring-red-400' : 'border-amber-500/70 focus:ring-amber-400'
               }`}
             />

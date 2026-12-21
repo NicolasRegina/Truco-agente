@@ -1,6 +1,7 @@
 ﻿import React, { useEffect, useState } from 'react';
 import { MatchConfig } from '@truco/core';
 import { Loader2, X } from 'lucide-react';
+import { ModalDialog } from './ModalDialog';
 
 interface MatchmakingModalProps {
   playerName: string;
@@ -28,7 +29,12 @@ export const MatchmakingModal: React.FC<MatchmakingModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+    <ModalDialog
+      onClose={onCancel}
+      labelledBy="matchmaking-modal-title"
+      lightDismiss={false}
+      className="w-full max-w-sm"
+    >
       {/* Container Card */}
       <div className="relative w-full max-w-sm bg-stone-950/95 border-2 border-amber-500/60 rounded-3xl p-6 text-center text-amber-100 shadow-[0_0_50px_rgba(245,158,11,0.25)] flex flex-col items-center animate-speech">
         {/* Radar Animation */}
@@ -42,7 +48,7 @@ export const MatchmakingModal: React.FC<MatchmakingModalProps> = ({
           </div>
         </div>
 
-        <h2 className="text-xl sm:text-2xl font-black font-serif text-amber-400 mb-1">
+        <h2 id="matchmaking-modal-title" className="text-xl sm:text-2xl font-black font-serif text-amber-400 mb-1">
           Partida Pública
         </h2>
         <p className="text-xs text-stone-300 mb-4 max-w-xs leading-relaxed">
@@ -75,13 +81,14 @@ export const MatchmakingModal: React.FC<MatchmakingModalProps> = ({
 
         {/* Cancel Button */}
         <button
+          type="button"
           onClick={onCancel}
-          className="w-full py-3 px-4 bg-stone-800/90 hover:bg-stone-700 active:scale-95 text-stone-200 font-bold text-xs sm:text-sm rounded-2xl border border-stone-600 transition-all flex items-center justify-center gap-2 shadow"
+          className="w-full py-3 px-4 bg-stone-800/90 hover:bg-stone-700 active:scale-95 text-stone-200 font-bold text-xs sm:text-sm rounded-2xl border border-stone-600 transition-transform flex items-center justify-center gap-2 shadow"
         >
           <X className="w-4 h-4 text-stone-400" />
           <span>Cancelar Búsqueda</span>
         </button>
       </div>
-    </div>
+    </ModalDialog>
   );
 };
