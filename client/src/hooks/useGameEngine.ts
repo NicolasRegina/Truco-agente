@@ -8,10 +8,14 @@ import {
   MatchConfig,
   PlayerId,
   startNextHand,
-  BotDifficulty,
-  loadPlayerStats,
-  recordGameResult
+  BotDifficulty
 } from '@truco/core';
+import {
+  loadPlayerStats,
+  recordGameResult,
+  recordFaltaEnvidoWin,
+  didPlayerWinFaltaEnvido
+} from '../services/statsService';
 import { profileService } from '../services/profileService';
 
 export interface UseGameEngineOptions {
@@ -47,6 +51,9 @@ export function useGameEngine({
   const [opponentGraceSeconds, setOpponentGraceSeconds] = useState(15);
   const [matchReward, setMatchReward] = useState<{ coinsEarned: number; capped: boolean; reason?: string } | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const matchInstanceRef = useRef(0);
+  const recordedFaltaKeyRef = useRef<string | null>(null);
+  const recordedMatchKeyRef = useRef<number | null>(null);
 
   // Sync activePlayerId with myPlayerId prop
   useEffect(() => {
@@ -56,6 +63,9 @@ export function useGameEngine({
   // Clean reset when switching to a new offline game
   useEffect(() => {
     if (mode === 'ai' || mode === 'local') {
+      matchInstanceRef.current += 1;
+      recordedFaltaKeyRef.current = null;
+      recordedMatchKeyRef.current = null;
       setGameState(createInitialGameState(config));
       setIsWaitingForOpponent(false);
       setIsSearchingMatch(false);
@@ -64,9 +74,27 @@ export function useGameEngine({
     }
   }, [mode, config.maxScore, config.withFlor, config.p1Name, config.p2Name]);
 
-  // Track match end and update stats
+  // Track resolved Falta Envido wins once per hand
   useEffect(() => {
-    if (gameState.matchWinner) {
+    if (didPlayerWinFaltaEnvido(gameState, activePlayerId)) {
+      const key = `${matchInstanceRef.current}:${gameState.handNumber}`;
+      if (recordedFaltaKeyRef.current !== key) {
+        recordedFaltaKeyRef.current = key;
+        recordFaltaEnvidoWin(loadPlayerStats());
+      }
+    }
+  }, [
+    gameState.envido.isResolved,
+    gameState.envido.winner,
+    gameState.envido.history,
+    gameState.handNumber,
+    activePlayerId
+  ]);
+
+  // Track match end and update stats once per match
+  useEffect(() => {
+    if (gameState.matchWinner && recordedMatchKeyRef.current !== matchInstanceRef.current) {
+      recordedMatchKeyRef.current = matchInstanceRef.current;
       const stats = loadPlayerStats();
       const didWin = gameState.matchWinner === activePlayerId;
       recordGameResult(stats, didWin);
@@ -92,6 +120,9 @@ export function useGameEngine({
     ws.onopen = async () => {
       setConnected(true);
       setMatchReward(null);
+      matchInstanceRef.current += 1;
+      recordedFaltaKeyRef.current = null;
+      recordedMatchKeyRef.current = null;
       const deviceToken = (await profileService.getOrCreateDeviceToken()) || undefined;
       if (ws.readyState !== WebSocket.OPEN) return;
       if (isMatchmaking) {
@@ -256,6 +287,9 @@ export function useGameEngine({
 
   // Restart Match
   const handleRestartMatch = useCallback(() => {
+    matchInstanceRef.current += 1;
+    recordedFaltaKeyRef.current = null;
+    recordedMatchKeyRef.current = null;
     setGameState(createInitialGameState(config));
   }, [config]);
 

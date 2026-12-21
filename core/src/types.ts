@@ -151,14 +151,3 @@ export interface GameState {
   // History log for UI
   logs: HandLogEntry[];
 }
-
-export interface PlayerStats {
-  gamesPlayed: number;
-  gamesWon: number;
-  gamesLost: number;
-  bluffsAttempted: number;
-  bluffsSuccessful: number;
-  faltaEnvidoWon: number;
-  currentStreak: number;
-  maxStreak: number;
-}

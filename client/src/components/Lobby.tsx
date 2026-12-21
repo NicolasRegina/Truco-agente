@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { MatchConfig, BotDifficulty, loadPlayerStats, PlayerStats } from '@truco/core';
+import { MatchConfig, BotDifficulty } from '@truco/core';
 import {
   Bot,
   Globe,
@@ -22,6 +22,7 @@ import { ProfileBazarModal } from './ProfileBazarModal';
 import { RulesModal } from './RulesModal';
 import { usePlayerProfile } from '../hooks/usePlayerProfile';
 import { profileService } from '../services/profileService';
+import { loadPlayerStats, type PlayerStats } from '../services/statsService';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { ThemeId } from '../themes/types';
 

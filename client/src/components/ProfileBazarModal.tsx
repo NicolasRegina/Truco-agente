@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { PlayerProfile, profileService, StoreItem } from '../services/profileService';
-import { loadPlayerStats } from '@truco/core';
+import { loadPlayerStats } from '../services/statsService';
 import {
   User,
   Target,
@@ -466,8 +466,8 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
                   <span className="text-lg font-black text-amber-200 font-mono">{stats.currentStreak} 🔥</span>
                 </div>
                 <div className="bg-stone-900/60 border border-amber-950 rounded-xl p-2.5">
-                  <span className="text-[10px] text-purple-400 uppercase font-bold block">Mentiras</span>
-                  <span className="text-lg font-black text-purple-300 font-mono">{stats.bluffsSuccessful} 🃏</span>
+                  <span className="text-[10px] text-emerald-400 uppercase font-bold block">Faltas Envido</span>
+                  <span className="text-lg font-black text-emerald-300 font-mono">{stats.faltaEnvidoWon}</span>
                 </div>
               </div>
             </div>

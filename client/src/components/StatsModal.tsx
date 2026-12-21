@@ -1,6 +1,6 @@
 import React from 'react';
-import { PlayerStats } from '@truco/core';
-import { Trophy, Flame, EyeOff, CheckCircle2, X } from 'lucide-react';
+import { Trophy, Flame, CheckCircle2, X } from 'lucide-react';
+import type { PlayerStats } from '../services/statsService';
 
 interface StatsModalProps {
   stats: PlayerStats;
@@ -9,7 +9,6 @@ interface StatsModalProps {
 
 export const StatsModal: React.FC<StatsModalProps> = ({ stats, onClose }) => {
   const winRate = stats.gamesPlayed > 0 ? Math.round((stats.gamesWon / stats.gamesPlayed) * 100) : 0;
-  const bluffRate = stats.bluffsAttempted > 0 ? Math.round((stats.bluffsSuccessful / stats.bluffsAttempted) * 100) : 0;
 
   return (
     <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-speech">
@@ -53,15 +52,8 @@ export const StatsModal: React.FC<StatsModalProps> = ({ stats, onClose }) => {
           </div>
         </div>
 
-        {/* Bluffing & Falta Envido summary */}
+        {/* Falta Envido summary */}
         <div className="space-y-2 bg-black/30 border border-amber-900/50 rounded-2xl p-3 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-stone-300">
-              <EyeOff className="w-4 h-4 text-purple-400" /> Efectividad de Mentiras
-            </span>
-            <strong className="text-purple-300 font-bold">{bluffRate}% ({stats.bluffsSuccessful}/{stats.bluffsAttempted})</strong>
-          </div>
-
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-stone-300">
               <CheckCircle2 className="w-4 h-4 text-emerald-400" /> Faltas Envido Ganadas
