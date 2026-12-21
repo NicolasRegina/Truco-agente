@@ -25,7 +25,7 @@ function readInitialInviteRoom(): string | null {
 export const App: React.FC = () => {
   const [invitedRoomId, setInvitedRoomId] = useState<string | null>(readInitialInviteRoom);
   const [recoverySession, setRecoverySession] = useState<StoredOnlineSession | null>(() => {
-    if (readInitialInviteRoom()) return null;
+    if (invitedRoomId) return null;
     return loadOnlineSession();
   });
   const [lobbyNotice, setLobbyNotice] = useState<string | null>(null);
@@ -91,11 +91,15 @@ export const App: React.FC = () => {
     return (name && name.trim()) || (typeof localStorage !== 'undefined' && localStorage.getItem('truco_saved_player_name')) || profileService.getCached()?.playerName || 'Jugador 1';
   };
 
-  const handleStartAiGame = (matchConfig: MatchConfig, difficulty: BotDifficulty, playerName: string) => {
+  const resetBeforeNewGame = useCallback(() => {
     clearOnlineSession();
     setRecoverySession(null);
     setLobbyNotice(null);
     dismissError();
+  }, [dismissError]);
+
+  const handleStartAiGame = (matchConfig: MatchConfig, difficulty: BotDifficulty, playerName: string) => {
+    resetBeforeNewGame();
     const isDif = difficulty === 'dificil' || difficulty === 'canchero';
     const isMed = difficulty === 'medio' || difficulty === 'intermedio';
     const botLabel = isDif ? 'Difícil' : isMed ? 'Medio' : 'Fácil';
@@ -114,10 +118,7 @@ export const App: React.FC = () => {
   };
 
   const handleStartMatchmaking = (matchConfig: MatchConfig, playerName: string) => {
-    clearOnlineSession();
-    setRecoverySession(null);
-    setLobbyNotice(null);
-    dismissError();
+    resetBeforeNewGame();
     const effectiveName = getEffectivePlayerName(playerName);
     setConfig({
       ...matchConfig,
@@ -132,10 +133,7 @@ export const App: React.FC = () => {
   };
 
   const handleCreateOnlineRoom = (matchConfig: MatchConfig, playerName: string) => {
-    clearOnlineSession();
-    setRecoverySession(null);
-    setLobbyNotice(null);
-    dismissError();
+    resetBeforeNewGame();
     const effectiveName = getEffectivePlayerName(playerName);
     setConfig({
       ...matchConfig,
@@ -150,10 +148,7 @@ export const App: React.FC = () => {
   };
 
   const handleJoinOnlineRoom = (roomId: string, playerName: string) => {
-    clearOnlineSession();
-    setRecoverySession(null);
-    setLobbyNotice(null);
-    dismissError();
+    resetBeforeNewGame();
     setConfig((prev) => ({
       ...prev,
       p2Name: playerName
@@ -169,10 +164,9 @@ export const App: React.FC = () => {
     clearOnlineSession();
     setRecoverySession(null);
     dismissError();
-    if (isMatchmaking) {
+    if (isMatchmaking && !serverRoomId) {
       cancelMatchmaking();
-    }
-    if (gameMode === 'online') {
+    } else if (gameMode === 'online') {
       handleLeaveRoom();
     }
     setIsMatchmaking(false);
@@ -263,20 +257,32 @@ export const App: React.FC = () => {
     );
   }
 
-  const overlayErrorBanner = errorMessage ? (
-    <div
-      role="alert"
-      className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] max-w-md w-[calc(100%-2rem)] bg-red-950/95 border border-red-500/80 text-red-100 rounded-2xl px-4 py-2.5 text-xs font-semibold shadow-2xl flex items-center justify-between gap-3"
-    >
-      <span>{errorMessage}</span>
-      <button
-        type="button"
-        onClick={dismissError}
-        aria-label="Cerrar error"
-        className="px-2 py-0.5 rounded-lg bg-red-900/70 hover:bg-red-800 text-red-100 font-bold"
-      >
-        ✕
-      </button>
+  const overlayStatusBanners = (isReconnecting || errorMessage) ? (
+    <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] max-w-md w-[calc(100%-2rem)] flex flex-col items-center gap-2 pointer-events-none">
+      {isReconnecting && (
+        <div
+          role="alert"
+          className="pointer-events-auto w-full bg-amber-950/95 border border-amber-400 text-amber-100 rounded-2xl px-4 py-2 text-xs font-bold shadow-2xl text-center"
+        >
+          Reconectando... ({reconnectSecondsLeft}s)
+        </div>
+      )}
+      {errorMessage && (
+        <div
+          role="alert"
+          className="pointer-events-auto w-full bg-red-950/95 border border-red-500/80 text-red-100 rounded-2xl px-4 py-2.5 text-xs font-semibold shadow-2xl flex items-center justify-between gap-3"
+        >
+          <span>{errorMessage}</span>
+          <button
+            type="button"
+            onClick={dismissError}
+            aria-label="Cerrar error"
+            className="px-2 py-0.5 rounded-lg bg-red-900/70 hover:bg-red-800 text-red-100 font-bold"
+          >
+            ✕
+          </button>
+        </div>
+      )}
     </div>
   ) : null;
 
@@ -284,7 +290,7 @@ export const App: React.FC = () => {
   if (gameMode === 'online' && isMatchmaking && !recoverySession && (isSearchingMatch || !serverRoomId)) {
     return (
       <>
-        {overlayErrorBanner}
+        {overlayStatusBanners}
         <MatchmakingModal
           playerName={config.p1Name || 'Jugador 1'}
           config={config}
@@ -295,10 +301,10 @@ export const App: React.FC = () => {
   }
 
   // If in online private room and waiting for second player to connect, show Waiting Room screen!
-  if (gameMode === 'online' && !isMatchmaking && !recoverySession && isWaitingForOpponent) {
+  if (gameMode === 'online' && !isMatchmaking && isWaitingForOpponent) {
     return (
       <>
-        {overlayErrorBanner}
+        {overlayStatusBanners}
         <WaitingRoom
           roomId={serverRoomId || onlineRoomId || '...'}
           config={config}

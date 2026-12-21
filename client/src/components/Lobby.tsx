@@ -374,6 +374,7 @@ export const Lobby: React.FC<LobbyProps> = ({
 
             {/* Mode 2: Partida Pública */}
             <button
+              aria-describedby={modeError ? 'lobby-mode-error' : undefined}
               onClick={() => {
                 if (!isOnline) {
                   setModeError('El modo multijugador online requiere internet. Podés jugar sin conexión contra el Bot.');
@@ -413,6 +414,7 @@ export const Lobby: React.FC<LobbyProps> = ({
 
             {/* Mode 3: Mesa Privada */}
             <button
+              aria-describedby={modeError ? 'lobby-mode-error' : undefined}
               onClick={() => {
                 if (!isOnline) {
                   setModeError('El modo de sala privada requiere internet. Podés jugar sin conexión contra el Bot.');

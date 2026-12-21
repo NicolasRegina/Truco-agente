@@ -366,46 +366,50 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
         {/* Overhead tavern spotlight glow */}
         <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[450px] h-[250px] bg-amber-400/15 blur-3xl pointer-events-none rounded-full"></div>
 
-        {/* Local Reconnecting Banner */}
-        {isOnlineMultiplayer && isReconnecting && !state.matchWinner && (
-          <div
-            role="alert"
-            className="absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 bg-amber-950/95 border border-amber-400 text-amber-100 rounded-2xl shadow-2xl flex items-center gap-2 backdrop-blur-md text-xs font-bold"
-          >
-            <RefreshCw className="w-3.5 h-3.5 text-amber-300 animate-spin" />
-            <span>Reconectando... ({reconnectSecondsLeft}s)</span>
-          </div>
-        )}
-
-        {/* Non-blocking Server/Network Error Banner */}
-        {errorMessage && (
-          <div
-            role="alert"
-            className="absolute top-12 sm:top-14 left-1/2 -translate-x-1/2 z-50 max-w-md w-[calc(100%-1.5rem)] px-3.5 py-2 bg-red-950/95 border border-red-500/80 text-red-100 rounded-2xl shadow-2xl flex items-center justify-between gap-2.5 text-xs font-semibold backdrop-blur-md"
-          >
-            <span>{errorMessage}</span>
-            {onDismissError && (
-              <button
-                type="button"
-                onClick={onDismissError}
-                aria-label="Cerrar error"
-                className="p-1 rounded-lg hover:bg-red-900/70 text-red-200 transition-colors shrink-0"
+        {/* Stacked Status & Error Banners (never overlap) */}
+        {(isOnlineMultiplayer && isReconnecting && !state.matchWinner) ||
+        (isOnlineMultiplayer && opponentDisconnected && !state.matchWinner) ||
+        errorMessage ? (
+          <div className="absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-1.5 w-[calc(100%-1.5rem)] max-w-md pointer-events-none">
+            {isOnlineMultiplayer && isReconnecting && !state.matchWinner && (
+              <div
+                role="alert"
+                className="pointer-events-auto px-3.5 py-2 bg-amber-950/95 border border-amber-400 text-amber-100 rounded-2xl shadow-2xl flex items-center gap-2 backdrop-blur-md text-xs font-bold"
               >
-                <X className="w-3.5 h-3.5" />
-              </button>
+                <RefreshCw className="w-3.5 h-3.5 text-amber-300 animate-spin" />
+                <span>Reconectando... ({reconnectSecondsLeft}s)</span>
+              </div>
+            )}
+
+            {isOnlineMultiplayer && opponentDisconnected && !state.matchWinner && (
+              <div className="pointer-events-auto px-3.5 py-1.5 bg-red-950/90 border border-red-500/80 text-red-100 rounded-2xl shadow-[0_0_20px_rgba(220,38,38,0.4)] ring-1 ring-red-500/50 flex items-center gap-2 backdrop-blur-md">
+                <div className="w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-red-400/60" />
+                <span className="text-[11px] sm:text-xs font-bold">
+                  El rival se desconectó. Esperando reconexión...
+                </span>
+              </div>
+            )}
+
+            {errorMessage && (
+              <div
+                role="alert"
+                className="pointer-events-auto w-full px-3.5 py-2 bg-red-950/95 border border-red-500/80 text-red-100 rounded-2xl shadow-2xl flex items-center justify-between gap-2.5 text-xs font-semibold backdrop-blur-md"
+              >
+                <span>{errorMessage}</span>
+                {onDismissError && (
+                  <button
+                    type="button"
+                    onClick={onDismissError}
+                    aria-label="Cerrar error"
+                    className="p-1 rounded-lg hover:bg-red-900/70 text-red-200 transition-colors shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             )}
           </div>
-        )}
-
-        {/* Opponent Disconnected Banner */}
-        {isOnlineMultiplayer && opponentDisconnected && !state.matchWinner && (
-          <div className="absolute top-2 sm:top-3 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 bg-red-950/90 border border-red-500/80 text-red-100 rounded-2xl shadow-[0_0_20px_rgba(220,38,38,0.4)] ring-1 ring-red-500/50 flex items-center gap-2 backdrop-blur-md">
-            <div className="w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-red-400/60" />
-            <span className="text-[11px] sm:text-xs font-bold">
-              El rival se desconectó. Esperando reconexión...
-            </span>
-          </div>
-        )}
+        ) : null}
 
         {/* Opponent Area (Top) */}
         <div className="flex flex-col items-center gap-0.5 sm:gap-1.5 z-10 shrink-0">

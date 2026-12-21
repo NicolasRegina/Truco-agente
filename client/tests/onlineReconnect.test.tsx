@@ -11,6 +11,7 @@ import { profileService } from '../src/services/profileService';
 import { DISCONNECT_GRACE_MS, useGameEngine } from '../src/hooks/useGameEngine';
 import { Lobby } from '../src/components/Lobby';
 import { TrucoTable } from '../src/components/TrucoTable';
+import { App } from '../src/App';
 
 class MockWebSocket {
   static CONNECTING = 0;
@@ -151,7 +152,7 @@ describe('Ticket #17: online reconnect (sessionStorage) and non-blocking accessi
       });
     });
 
-    // Unexpected network drop
+    // Desconexión inesperada
     act(() => {
       ws1.simulateUnexpectedClose();
     });
@@ -178,12 +179,16 @@ describe('Ticket #17: online reconnect (sessionStorage) and non-blocking accessi
       }
     });
 
-    // Server confirms reconnect and sends fresh state
+    // Server confirms reconnect; banner stays visible until GAME_STATE arrives
     act(() => {
       ws2.simulateMessage({
         type: 'ROOM_JOINED',
-        payload: { roomId: 'PRIV11', playerId: 'p1', token: 'tok-11', config: baseConfig }
+        payload: { roomId: 'PRIV11', playerId: 'p1', token: 'tok-11', config: baseConfig, p2Name: 'Rival' }
       });
+    });
+    expect(result.current.isReconnecting).toBe(true);
+
+    act(() => {
       ws2.simulateMessage({
         type: 'GAME_STATE',
         payload: { ...createInitialGameState(baseConfig), yourPlayerId: 'p1' }
@@ -242,6 +247,35 @@ describe('Ticket #17: online reconnect (sessionStorage) and non-blocking accessi
     };
     saveOnlineSession(saved);
 
+    // Transient non-fatal ERROR during reconnect does NOT wipe sessionStorage
+    const { result: resTransient, unmount: unmountTransient } = renderHook(() =>
+      useGameEngine({
+        mode: 'online',
+        config: baseConfig,
+        roomId: saved.roomId,
+        myPlayerId: saved.playerId,
+        isMatchmaking: true,
+        initialSession: saved,
+        onSessionExpired: onExpired,
+        wsUrl: 'ws://test.local'
+      })
+    );
+    const wsTransient = MockWebSocket.instances[0];
+    await act(async () => {
+      await wsTransient.simulateOpen();
+    });
+    act(() => {
+      wsTransient.simulateMessage({
+        type: 'ERROR',
+        payload: { message: 'Demasiadas acciones. Bajá un cambio.' }
+      });
+    });
+    expect(loadOnlineSession()).toEqual(saved);
+    expect(resTransient.current.errorMessage).toBe('Demasiadas acciones. Bajá un cambio.');
+    unmountTransient();
+    MockWebSocket.instances = [];
+
+    // Fatal server rejection clears sessionStorage and calls onSessionExpired
     const { unmount } = renderHook(() =>
       useGameEngine({
         mode: 'online',
@@ -296,7 +330,7 @@ describe('Ticket #17: online reconnect (sessionStorage) and non-blocking accessi
     expect(onTimeout.mock.calls[0][0]).toContain('15s');
   });
 
-  it('clears sessionStorage and does not reconnect on Abandono or match completion', async () => {
+  it('clears sessionStorage and does not reconnect on Abandono or fin de partida', async () => {
     const { result } = renderHook(() =>
       useGameEngine({
         mode: 'online',
@@ -408,5 +442,50 @@ describe('Ticket #17: online reconnect (sessionStorage) and non-blocking accessi
     expect(liveRegion).not.toBeNull();
     expect(liveRegion?.textContent).toContain('Nico: ¡Envido!');
     expect(window.alert).not.toHaveBeenCalled();
+  });
+
+  it('recovers App straight into the active Partida when sessionStorage has a session and surfaces offline modeError via aria-describedby', async () => {
+    const saved: StoredOnlineSession = {
+      roomId: 'APPRCV',
+      playerId: 'p1',
+      token: 'app-tok',
+      isMatchmaking: true,
+      config: baseConfig
+    };
+    saveOnlineSession(saved);
+
+    const { unmount } = render(<App />);
+    expect(screen.getByRole('alert')).toHaveTextContent(/Reconectando/i);
+
+    const ws = MockWebSocket.instances[0];
+    await act(async () => {
+      await ws.simulateOpen();
+    });
+    expect(ws.sent[0]).toMatchObject({
+      type: 'RECONNECT',
+      payload: { roomId: 'APPRCV', playerId: 'p1', token: 'app-tok', deviceToken: 'dev-tok-123' }
+    });
+    unmount();
+
+    // Offline mode button links inline modeError via aria-describedby
+    const origOnLine = navigator.onLine;
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+    try {
+      render(
+        <Lobby
+          onStartAiGame={() => {}}
+          onStartMatchmaking={() => {}}
+          onCreateOnlineRoom={() => {}}
+          onJoinOnlineRoom={() => {}}
+        />
+      );
+      const publicBtn = screen.getByRole('button', { name: /pública/i });
+      fireEvent.click(publicBtn);
+      expect(publicBtn).toHaveAttribute('aria-describedby', 'lobby-mode-error');
+      expect(screen.getByRole('alert')).toHaveTextContent(/requiere internet/i);
+      expect(window.alert).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(navigator, 'onLine', { value: origOnLine, configurable: true });
+    }
   });
 });
