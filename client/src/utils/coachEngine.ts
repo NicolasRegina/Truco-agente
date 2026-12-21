@@ -1,6 +1,7 @@
 import {
   ActionType,
   calculateEnvido,
+  calculateFlorValue,
   Card,
   GameState,
   getAvailableActions,
@@ -16,278 +17,393 @@ export interface CoachAdvice {
   explanation: string;
 }
 
+function isCoveredOpponentCard(played?: { card: Card; isCovered?: boolean }): boolean {
+  if (!played) return false;
+  return Boolean(
+    played.isCovered ||
+      played.card.isCovered ||
+      played.card.id?.startsWith('hidden') ||
+      (played.card.suit as string) === 'hidden'
+  );
+}
+
+function formatCardLabel(card: Card): string {
+  const suitName = card.suit.charAt(0).toUpperCase() + card.suit.slice(1);
+  return `${card.value} de ${suitName}`;
+}
+
+function validateAdvice(
+  advice: CoachAdvice | null,
+  availableActions: ActionType[],
+  hand: Card[]
+): CoachAdvice | null {
+  if (!advice) return null;
+
+  if (advice.recommendedAction && !availableActions.includes(advice.recommendedAction)) {
+    return null;
+  }
+
+  if (advice.recommendedCardId) {
+    if (!availableActions.includes('PLAY_CARD')) return null;
+    if (!hand.some(c => c.id === advice.recommendedCardId)) return null;
+  }
+
+  return advice;
+}
+
 export function getCoachAdvice(state: GameState, player: PlayerId): CoachAdvice | null {
+  if (state.phase === 'hand_ended' || state.phase === 'match_ended') return null;
+  if (state.turn !== player) return null;
+
+  const availableActions = getAvailableActions(state, player);
+  if (availableActions.length === 0) return null;
+
   const hand = state.hands[player] || [];
-  if (hand.length === 0) return null;
   // If player's hand contains hidden placeholder cards, coach cannot advise
   if (hand.some(c => c.id?.startsWith('hidden'))) return null;
 
   const allPlayerCards = hand.concat(state.playedCards[player] || []);
   const envidoPts = calculateEnvido(allPlayerCards);
   const playerHasFlor = state.config.withFlor && hasFlor(allPlayerCards);
+  const florPts = playerHasFlor ? calculateFlorValue(allPlayerCards) : 0;
 
-  // 1. Envido is pending (Opponent called Envido/Real Envido/Falta Envido)
-  if (state.phase === 'envido_pending') {
+  let advice: CoachAdvice | null = null;
+
+  // 1. Flor is pending (Opponent called Flor / Contraflor / Contraflor al Resto)
+  if (state.phase === 'flor_pending') {
+    const lastCall = state.flor.history[state.flor.history.length - 1] ?? state.flor.currentCall;
+
+    if (lastCall === 'contraflor_al_resto') {
+      advice =
+        florPts >= 33
+          ? {
+              recommendedAction: 'QUIERO',
+              badge: 'Flor Alta',
+              title: '¡Con Flor quiero!',
+              explanation: `Tenés ${florPts} de Flor. Es un puntaje muy fuerte para pelear la Contraflor al Resto.`
+            }
+          : {
+              recommendedAction: 'NO_QUIERO',
+              badge: 'Cuidar Puntos',
+              title: 'Me achico',
+              explanation: `Con ${florPts} de Flor es arriesgado aceptar una Contraflor al Resto.`
+            };
+    } else if (lastCall === 'contraflor') {
+      if (florPts >= 34 && availableActions.includes('CALL_CONTRAFLOR_AL_RESTO')) {
+        advice = {
+          recommendedAction: 'CALL_CONTRAFLOR_AL_RESTO',
+          badge: 'Flor Imponente',
+          title: '¡Contraflor al Resto!',
+          explanation: `Tenés ${florPts} de Flor. Es momento de redoblar al máximo.`
+        };
+      } else if (florPts >= 29) {
+        advice = {
+          recommendedAction: 'QUIERO',
+          badge: 'Buena Flor',
+          title: '¡Con Flor quiero!',
+          explanation: `Con ${florPts} de Flor tenés buenas chances de ganar la Contraflor.`
+        };
+      } else {
+        advice = {
+          recommendedAction: 'NO_QUIERO',
+          badge: 'Prudencia',
+          title: 'Me achico',
+          explanation: `Con ${florPts} de Flor conviene cuidar puntos antes de arriesgar 6.`
+        };
+      }
+    } else {
+      if (florPts >= 35 && availableActions.includes('CALL_CONTRAFLOR_AL_RESTO')) {
+        advice = {
+          recommendedAction: 'CALL_CONTRAFLOR_AL_RESTO',
+          badge: 'Flor Máxima',
+          title: '¡Contraflor al Resto!',
+          explanation: `Tenés ${florPts} de Flor. Aprovechá para jugar el resto.`
+        };
+      } else if (florPts >= 31 && availableActions.includes('CALL_CONTRAFLOR')) {
+        advice = {
+          recommendedAction: 'CALL_CONTRAFLOR',
+          badge: 'Redoblar Flor',
+          title: '¡Contraflor!',
+          explanation: `Tenés ${florPts} de Flor. Subí la apuesta frente a la Flor rival.`
+        };
+      } else if (florPts >= 26) {
+        advice = {
+          recommendedAction: 'QUIERO',
+          badge: 'Flor Pareja',
+          title: '¡Con Flor quiero!',
+          explanation: `Con ${florPts} de Flor vale la pena disputar los puntos.`
+        };
+      } else {
+        advice = {
+          recommendedAction: 'NO_QUIERO',
+          badge: 'Flor Baja',
+          title: 'Me achico',
+          explanation: `Con ${florPts} de Flor conviene achicarse y ceder solo 3 puntos.`
+        };
+      }
+    }
+  }
+
+  // 2. Envido is pending (Opponent called Envido / Real Envido / Falta Envido)
+  else if (state.phase === 'envido_pending') {
     const currentCall = state.envido.currentCall;
     const history = state.envido.history;
     const lastCall = history[history.length - 1];
 
-    if (playerHasFlor) {
-      return {
+    if (playerHasFlor && availableActions.includes('CALL_FLOR')) {
+      advice = {
         recommendedAction: 'CALL_FLOR',
-        badge: 'Flor Salva',
+        badge: 'La Flor va primero',
         title: '¡Cantá Flor!',
-        explanation: 'La Flor anula el Envido y suma 3 puntos para vos.'
+        explanation: 'La Flor anula el Envido y pone tu canto por delante en esta mano.'
       };
-    }
-
-    if (lastCall === 'falta_envido' || currentCall === 'falta_envido') {
-      if (envidoPts >= 31) {
-        return {
-          recommendedAction: 'QUIERO',
-          badge: 'Gran Tanto',
-          title: '¡Quiero!',
-          explanation: `Tenés ${envidoPts} de tanto. Es un puntaje muy alto para pelear la Falta.`
-        };
-      }
-      return {
-        recommendedAction: 'NO_QUIERO',
-        badge: 'Prudencia',
-        title: 'No Quiero',
-        explanation: `Con ${envidoPts} puntos es arriesgado aceptar la Falta Envido.`
+    } else if (lastCall === 'falta_envido' || currentCall === 'falta_envido') {
+      advice =
+        envidoPts >= 31
+          ? {
+              recommendedAction: 'QUIERO',
+              badge: 'Gran Tanto',
+              title: '¡Quiero!',
+              explanation: `Tenés ${envidoPts} de tanto. Es un puntaje muy alto para pelear la Falta Envido.`
+            }
+          : {
+              recommendedAction: 'NO_QUIERO',
+              badge: 'Prudencia',
+              title: 'No Quiero',
+              explanation: `Con ${envidoPts} puntos es arriesgado aceptar la Falta Envido.`
+            };
+    } else if (lastCall === 'real_envido' || currentCall === 'real_envido') {
+      advice =
+        envidoPts >= 29
+          ? {
+              recommendedAction: 'QUIERO',
+              badge: 'Buen Tanto',
+              title: '¡Quiero!',
+              explanation: `Con ${envidoPts} puntos tenés excelentes chances de ganar el Real Envido.`
+            }
+          : {
+              recommendedAction: 'NO_QUIERO',
+              badge: 'Cuidar Puntos',
+              title: 'No Quiero',
+              explanation: `Con ${envidoPts} puntos es preferible no arriesgar 3 puntos.`
+            };
+    } else if (envidoPts >= 32 && availableActions.includes('CALL_REAL_ENVIDO')) {
+      advice = {
+        recommendedAction: 'CALL_REAL_ENVIDO',
+        badge: 'Redoblar',
+        title: '¡Real Envido!',
+        explanation: `Tenés un excelente tanto (${envidoPts} pts). ¡Aumentá la apuesta a Real Envido!`
       };
-    }
-
-    if (lastCall === 'real_envido' || currentCall === 'real_envido') {
-      if (envidoPts >= 29) {
-        return {
-          recommendedAction: 'QUIERO',
-          badge: 'Buen Tanto',
-          title: '¡Quiero!',
-          explanation: `Con ${envidoPts} puntos tenés excelentes chances de ganar el Real Envido.`
-        };
-      }
-      return {
-        recommendedAction: 'NO_QUIERO',
-        badge: 'Cuidar Puntos',
-        title: 'No Quiero',
-        explanation: `Con ${envidoPts} puntos es preferible no arriesgar 3 puntos.`
-      };
-    }
-
-    // Standard Envido (2 pts)
-    if (envidoPts >= 27) {
-      if (envidoPts >= 32) {
-        return {
-          recommendedAction: 'CALL_REAL_ENVIDO',
-          badge: 'Redoblar',
-          title: '¡Real Envido!',
-          explanation: `Tenés un excelente tanto (${envidoPts} pts). ¡Aumentá la apuesta a Real Envido!`
-        };
-      }
-      return {
+    } else if (envidoPts >= 27) {
+      advice = {
         recommendedAction: 'QUIERO',
         badge: 'Buen Tanto',
         title: '¡Quiero!',
         explanation: `Tenés ${envidoPts} puntos. Son buenos puntos para aceptar el Envido.`
       };
+    } else {
+      advice = {
+        recommendedAction: 'NO_QUIERO',
+        badge: 'Bajo Tanto',
+        title: 'No Quiero',
+        explanation: `Tenés solo ${envidoPts} puntos. Mejor no arriesgar puntos de tanto.`
+      };
     }
-
-    return {
-      recommendedAction: 'NO_QUIERO',
-      badge: 'Bajo Tanto',
-      title: 'No Quiero',
-      explanation: `Tenés solo ${envidoPts} puntos. Mejor no arriesgar puntos de tanto.`
-    };
   }
 
-  // 2. Truco is pending (Opponent called Truco / Retruco / Vale Cuatro)
-  if (state.phase === 'truco_pending') {
-    const lostFirstTrick = state.tricks[0]?.winner && state.tricks[0]?.winner !== player && state.tricks[0]?.winner !== 'parda';
+  // 3. Truco is pending (Opponent called Truco / Retruco / Vale Cuatro)
+  else if (state.phase === 'truco_pending') {
+    const lostFirstTrick =
+      Boolean(state.tricks[0]?.winner) &&
+      state.tricks[0]?.winner !== player &&
+      state.tricks[0]?.winner !== 'parda';
 
-    // If opponent called Truco before Envido was resolved, reminder "El envido está primero"
-    if (state.currentTrickIndex === 0 && !state.envido.isResolved && envidoPts >= 28) {
-      return {
+    if (playerHasFlor && availableActions.includes('CALL_FLOR')) {
+      advice = {
+        recommendedAction: 'CALL_FLOR',
+        badge: 'La Flor va primero',
+        title: '¡Cantá Flor!',
+        explanation: 'Por ley del Truco, la Flor tiene prioridad sobre el canto rival en la primera baza.'
+      };
+    } else if (envidoPts >= 28 && availableActions.includes('CALL_ENVIDO')) {
+      advice = {
         recommendedAction: 'CALL_ENVIDO',
         badge: 'El Envido va primero',
         title: '¡Cantá Envido!',
         explanation: `Por ley del Truco, el Envido va antes. Tenés ${envidoPts} de tanto para aprovechar.`
       };
-    }
-
-    if (lostFirstTrick) {
-      return {
+    } else if (lostFirstTrick) {
+      advice = {
         recommendedAction: 'NO_QUIERO',
         badge: 'Cuidar Puntos',
         title: 'No Quiero',
-        explanation: 'Perdiste la primera y tus cartas son bajas. Mejor entregar 1 punto.'
+        explanation: 'Perdiste la primera baza. Evaluá si conviene cuidar los puntos antes de seguir.'
+      };
+    } else {
+      advice = {
+        recommendedAction: 'QUIERO',
+        badge: 'Pelea la Mano',
+        title: 'Quiero',
+        explanation: 'La mano está abierta, confiá en tu juego.'
       };
     }
-
-    return {
-      recommendedAction: 'QUIERO',
-      badge: 'Pelea la Mano',
-      title: 'Quiero',
-      explanation: 'La mano está abierta, confiá en tu juego.'
-    };
   }
 
-  // 3. Normal turn (Waiting action: can play card, call Envido, Flor or Truco)
-  if (state.phase === 'waiting_action') {
-    const availableActions = getAvailableActions(state, player);
-
-    // A) If trick 0 and Envido is still open and available to execute
+  // 4. Normal turn (waiting_action: can play card, call Envido, Flor or Truco)
+  else if (state.phase === 'waiting_action') {
+    // A) In first baza, suggest Flor or Envido before playing a card
     if (state.currentTrickIndex === 0 && !state.envido.isResolved && state.envido.history.length === 0) {
       if (playerHasFlor && availableActions.includes('CALL_FLOR')) {
-        return {
-          recommendedAction: 'CALL_FLOR',
-          badge: '¡Flor Criolla!',
-          title: '¡Cantá Flor!',
-          explanation: 'Tenés tres cartas del mismo palo. ¡Cantá Flor antes de tirar carta!'
-        };
+        return validateAdvice(
+          {
+            recommendedAction: 'CALL_FLOR',
+            badge: '¡Flor Criolla!',
+            title: '¡Cantá Flor!',
+            explanation: 'Tenés tres cartas del mismo palo. ¡Cantá Flor antes de tirar carta!'
+          },
+          availableActions,
+          hand
+        );
       }
 
       if (envidoPts >= 28 && availableActions.includes('CALL_ENVIDO')) {
-        return {
-          recommendedAction: 'CALL_ENVIDO',
-          badge: 'Buen Envido',
-          title: '¡Cantá Envido primero!',
-          explanation: `Tenés ${envidoPts} puntos de tanto. Si tirás carta sin cantar, perdés la oportunidad.`
-        };
+        return validateAdvice(
+          {
+            recommendedAction: 'CALL_ENVIDO',
+            badge: 'Buen Envido',
+            title: '¡Cantá Envido primero!',
+            explanation: `Tenés ${envidoPts} puntos de tanto. Si tirás carta sin cantar, perdés la oportunidad.`
+          },
+          availableActions,
+          hand
+        );
       }
+    }
+
+    if (hand.length === 0 || !availableActions.includes('PLAY_CARD')) {
+      return null;
     }
 
     // B) Card recommendation
     const currentTrick = state.tricks[state.currentTrickIndex];
-    const opponentCard = currentTrick?.cards.find(c => c.player !== player)?.card;
-
-    // Sort player's cards from lowest to highest rank
+    const opponentPlayed = currentTrick?.cards.find(c => c.player !== player);
     const sortedCards = hand.toSorted((a, b) => a.rank - b.rank);
 
-    const formatCardLabel = (c: Card) => {
-      const suitName = c.suit.charAt(0).toUpperCase() + c.suit.slice(1);
-      return `${c.value} de ${suitName}`;
-    };
+    // Case B1: Opponent already played a card in this baza
+    if (opponentPlayed) {
+      if (isCoveredOpponentCard(opponentPlayed)) {
+        const lowestCard = sortedCards[0];
+        return validateAdvice(
+          {
+            recommendedCardId: lowestCard.id,
+            badge: 'Ganar Baza',
+            title: `Superá la carta tapada con el ${formatCardLabel(lowestCard)}`,
+            explanation: 'El rival jugó una carta tapada y pierde la baza automáticamente; ganala con tu carta más baja.'
+          },
+          availableActions,
+          hand
+        );
+      }
 
-    // Case B1: Player is playing SECOND in this trick (Opponent already played a card)
-    if (opponentCard) {
-      // Find the lowest card that beats the opponent's card
+      const opponentCard = opponentPlayed.card;
       const winningCard = sortedCards.find(c => c.rank > opponentCard.rank);
       const tieCard = sortedCards.find(c => c.rank === opponentCard.rank);
 
       if (winningCard) {
         if (state.currentTrickIndex === 2) {
-          return {
+          advice = {
             recommendedCardId: winningCard.id,
             badge: 'Definir Mano',
             title: `¡Matá con el ${formatCardLabel(winningCard)}!`,
             explanation: `Superás el ${formatCardLabel(opponentCard)} del rival y te llevás la mano definitiva.`
           };
+        } else {
+          advice = {
+            recommendedCardId: winningCard.id,
+            badge: 'Ganar Baza',
+            title: `Matá con el ${formatCardLabel(winningCard)}`,
+            explanation: `Jugá tu ${formatCardLabel(winningCard)} para superar el ${formatCardLabel(opponentCard)} del rival con la carta más justa.`
+          };
         }
-
-        return {
-          recommendedCardId: winningCard.id,
-          badge: 'Ganar Mano',
-          title: `Matá con el ${formatCardLabel(winningCard)}`,
-          explanation: `Jugá tu ${formatCardLabel(winningCard)} para superar el ${formatCardLabel(opponentCard)} del rival con la carta más justa.`
-        };
-      }
-
-      if (tieCard && state.currentTrickIndex === 0) {
-        return {
+      } else if (tieCard && state.currentTrickIndex === 0) {
+        advice = {
           recommendedCardId: tieCard.id,
           badge: 'Pardar',
           title: `Empardá con el ${formatCardLabel(tieCard)}`,
-          explanation: 'Pardar en primera beneficia a quien es mano para definir en segunda.'
+          explanation: 'Pardar la primera baza beneficia a quien es mano para definir en segunda.'
         };
+      } else {
+        const lowestCard = sortedCards[0];
+        if (state.currentTrickIndex === 2) {
+          advice = {
+            recommendedCardId: lowestCard.id,
+            badge: 'Última Carta',
+            title: `Jugá el ${formatCardLabel(lowestCard)}`,
+            explanation: `No alcanza para superar el ${formatCardLabel(opponentCard)} del rival. Es tu última carta para cerrar la mano.`
+          };
+        } else if (sortedCards.length > 1) {
+          advice = {
+            recommendedCardId: lowestCard.id,
+            badge: 'Descarte',
+            title: `Quemá el ${formatCardLabel(lowestCard)}`,
+            explanation: `No podés matar el ${formatCardLabel(opponentCard)}. Tirale tu carta más baja y guardate las mejores para después.`
+          };
+        } else {
+          advice = {
+            recommendedCardId: lowestCard.id,
+            badge: 'Completar Baza',
+            title: `Tirá el ${formatCardLabel(lowestCard)}`,
+            explanation: `No podés matar el ${formatCardLabel(opponentCard)}. Jugá tu carta para completar la baza.`
+          };
+        }
       }
-
-      // Cannot win:
-      const lowestCard = sortedCards[0];
-
-      // If it's trick 3 (last trick of the hand):
-      if (state.currentTrickIndex === 2) {
-        return {
-          recommendedCardId: lowestCard.id,
-          badge: 'Última Carta',
-          title: `Jugá el ${formatCardLabel(lowestCard)}`,
-          explanation: `No alcanza para superar el ${formatCardLabel(opponentCard)} del rival. Es tu última carta para cerrar la mano.`
-        };
-      }
-
-      // If earlier tricks with cards left:
-      if (sortedCards.length > 1) {
-        return {
-          recommendedCardId: lowestCard.id,
-          badge: 'Descarte',
-          title: `Quemá el ${formatCardLabel(lowestCard)}`,
-          explanation: `No podés matar el ${formatCardLabel(opponentCard)}. Tirale tu carta más baja y guardate las mejores para después.`
-        };
-      }
-
-      return {
-        recommendedCardId: lowestCard.id,
-        badge: 'Completar Ronda',
-        title: `Tirá el ${formatCardLabel(lowestCard)}`,
-        explanation: `No podés matar el ${formatCardLabel(opponentCard)}. Jugá tu carta para completar la ronda.`
-      };
     }
 
-    // Case B2: Player is playing FIRST in this trick
-    if (state.currentTrickIndex === 0) {
-      // First trick of the hand
+    // Case B2: Player is leading this baza
+    else if (state.currentTrickIndex === 0) {
       const highestCard = sortedCards[sortedCards.length - 1];
-
-      // If we have a very strong card, lead with something medium or high to secure 1st
       if (sortedCards.length >= 2 && sortedCards[1].rank >= 9) {
         const midCard = sortedCards[1];
-        return {
+        advice = {
           recommendedCardId: midCard.id,
           badge: 'Salida Estratégica',
           title: `Salí con el ${formatCardLabel(midCard)}`,
-          explanation: `Iniciá la ronda con el ${formatCardLabel(midCard)} para sondear al rival sin quemar tu carta más alta.`
+          explanation: `Iniciá la baza con el ${formatCardLabel(midCard)} para sondear al rival sin quemar tu carta más alta.`
         };
-      }
-
-      return {
-        recommendedCardId: highestCard.id,
-        badge: 'Asegurar Primera',
-        title: `Salí con el ${formatCardLabel(highestCard)}`,
-        explanation: 'En el Truco, "primera mano vale doble". Buscá ganar la primera ronda.'
-      };
-    }
-
-    if (state.currentTrickIndex === 1) {
-      const wonTrick0 = state.tricks[0]?.winner === player;
-      if (wonTrick0) {
-        // If won 1st, play highest to win the match right here!
-        const highestCard = sortedCards[sortedCards.length - 1];
-        return {
+      } else {
+        advice = {
           recommendedCardId: highestCard.id,
-          badge: 'Definir Partida',
-          title: `¡Rematá con el ${formatCardLabel(highestCard)}!`,
-          explanation: 'Ganaste la primera. Si ganás esta mano, te llevás todos los puntos del Truco.'
+          badge: 'Asegurar Primera',
+          title: `Salí con el ${formatCardLabel(highestCard)}`,
+          explanation: 'En el Truco, "primera baza vale doble". Buscá ganar la primera.'
         };
       }
-      // Lost trick 0: must win trick 1!
+    } else if (state.currentTrickIndex === 1) {
+      const wonTrick0 = state.tricks[0]?.winner === player;
       const highestCard = sortedCards[sortedCards.length - 1];
-      return {
-        recommendedCardId: highestCard.id,
-        badge: 'Obligado a Ganar',
-        title: `Tirá tu mejor carta (${formatCardLabel(highestCard)})`,
-        explanation: 'Tenés que ganar esta ronda sí o sí para forzar la tercera mano.'
+      advice = wonTrick0
+        ? {
+            recommendedCardId: highestCard.id,
+            badge: 'Definir Mano',
+            title: `¡Rematá con el ${formatCardLabel(highestCard)}!`,
+            explanation: 'Ganaste la primera baza. Si ganás esta, te llevás los puntos de la mano.'
+          }
+        : {
+            recommendedCardId: highestCard.id,
+            badge: 'Obligado a Ganar',
+            title: `Tirá tu mejor carta (${formatCardLabel(highestCard)})`,
+            explanation: 'Tenés que ganar esta baza sí o sí para forzar la tercera.'
+          };
+    } else {
+      const finalCard = sortedCards[0];
+      advice = {
+        recommendedCardId: finalCard.id,
+        badge: 'Definición Final',
+        title: `Tirá el ${formatCardLabel(finalCard)}`,
+        explanation: '¡Todo se define en esta baza! Tirá tu última carta con fe.'
       };
     }
-
-    // Trick 2 (Tercera / Definición)
-    const finalCard = sortedCards[0];
-    return {
-      recommendedCardId: finalCard.id,
-      badge: 'Definición Final',
-      title: `Tirá el ${formatCardLabel(finalCard)}`,
-      explanation: '¡Todo se define acá! Tirá tu última carta con fe.'
-    };
   }
 
-  return null;
+  return validateAdvice(advice, availableActions, hand);
 }
