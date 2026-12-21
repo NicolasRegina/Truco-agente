@@ -39,7 +39,10 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
         <div className="flex gap-2.5">
           <button
             type="button"
-            autoFocus
+            ref={(el) => {
+              // Ensure native HTML autofocus attribute exists before dialog.showModal() runs
+              el?.setAttribute('autofocus', '');
+            }}
             onClick={onCancel}
             className="flex-1 py-2.5 px-3 bg-stone-800 hover:bg-stone-700 active:scale-95 text-stone-200 font-bold text-xs sm:text-sm rounded-xl border border-stone-600 transition-transform"
           >

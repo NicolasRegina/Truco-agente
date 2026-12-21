@@ -51,32 +51,23 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog || !lightDismiss || 'closedBy' in HTMLDialogElement.prototype) {
-      return;
-    }
-
-    // Lightweight light-dismiss fallback where native <dialog closedby="any"> is unsupported (e.g. Safari)
-    const isOutside = (e: PointerEvent) => {
+    if (!dialog || !lightDismiss || 'closedBy' in HTMLDialogElement.prototype) return;
+    // Fallback for browsers without native <dialog closedby="any"> (e.g. Safari)
+    const outside = (e: PointerEvent) => {
       const r = dialog.getBoundingClientRect();
-      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      return e.target === dialog && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
     };
-
-    let pressedOutside = false;
-    const onPointerDown = (e: PointerEvent) => {
-      pressedOutside = isOutside(e);
-    };
-    const onPointerUp = (e: PointerEvent) => {
-      if (pressedOutside && isOutside(e) && dialog.open) {
-        dialog.close();
-      }
-      pressedOutside = false;
-    };
-
-    dialog.addEventListener('pointerdown', onPointerDown);
-    dialog.addEventListener('pointerup', onPointerUp);
+    let pressed = false;
+    const onDown = (e: PointerEvent) => { pressed = outside(e); };
+    const onUp = (e: PointerEvent) => { if (pressed && outside(e) && dialog.open) dialog.close(); pressed = false; };
+    const onCancel = () => { pressed = false; };
+    dialog.addEventListener('pointerdown', onDown);
+    dialog.addEventListener('pointerup', onUp);
+    dialog.addEventListener('pointercancel', onCancel);
     return () => {
-      dialog.removeEventListener('pointerdown', onPointerDown);
-      dialog.removeEventListener('pointerup', onPointerUp);
+      dialog.removeEventListener('pointerdown', onDown);
+      dialog.removeEventListener('pointerup', onUp);
+      dialog.removeEventListener('pointercancel', onCancel);
     };
   }, [lightDismiss]);
 

@@ -399,7 +399,7 @@ export const ProfileBazarModal: React.FC<ProfileBazarModalProps> = ({
                           }
                           if (e.key === 'Escape') setEditingName(false);
                         }}
-                        className="bg-black/90 border border-amber-500 rounded-xl px-3 py-1 text-sm font-black text-amber-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 ring-2 ring-amber-400 w-44 sm:w-52"
+                        className="bg-black/90 border border-amber-500 rounded-xl px-3 py-1 text-sm font-black text-amber-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 w-44 sm:w-52"
                       />
                       <button
                         onClick={handleSaveName}

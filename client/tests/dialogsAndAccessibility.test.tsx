@@ -9,6 +9,7 @@ import { RulesModal } from '../src/components/RulesModal';
 import { MatchmakingModal } from '../src/components/MatchmakingModal';
 import { ProfileBazarModal } from '../src/components/ProfileBazarModal';
 import { CardView } from '../src/components/CardView';
+import { App } from '../src/App';
 import { DEFAULT_CATALOG, type PlayerProfile } from '../src/services/profileService';
 import type { PlayerStats } from '../src/services/statsService';
 
@@ -61,8 +62,10 @@ describe('Ticket #18: native <dialog>, keyboard-accessible cards, focus and labe
     expect(dialog).not.toHaveAttribute('aria-modal');
     expect(dialog).toHaveAttribute('closedby', 'closerequest');
 
-    // Initial focus lands on the safe action
-    expect(screen.getByRole('button', { name: 'Continuar Jugando' })).toHaveFocus();
+    // Initial focus lands on the safe action via native HTML autofocus attribute
+    const safeButton = screen.getByRole('button', { name: 'Continuar Jugando' });
+    expect(safeButton).toHaveAttribute('autofocus');
+    expect(safeButton).toHaveFocus();
 
     // Outside click does NOT dismiss confirmation modal
     dialog!.getBoundingClientRect = () =>
@@ -93,7 +96,13 @@ describe('Ticket #18: native <dialog>, keyboard-accessible cards, focus and labe
     statsDialog.dispatchEvent(new MouseEvent('pointerup', { clientX: 200, clientY: 200, bubbles: true }));
     expect(onCloseStats).not.toHaveBeenCalled();
 
-    // Outside press + release closes via fallback
+    // Overflowing child click outside dialog bounds (e.target !== dialog) must NOT close
+    const innerButton = screen.getByRole('button', { name: 'Entendido' });
+    innerButton.dispatchEvent(new MouseEvent('pointerdown', { clientX: 20, clientY: 20, bubbles: true }));
+    innerButton.dispatchEvent(new MouseEvent('pointerup', { clientX: 20, clientY: 20, bubbles: true }));
+    expect(onCloseStats).not.toHaveBeenCalled();
+
+    // Outside press + release directly on dialog backdrop closes via fallback
     statsDialog.dispatchEvent(new MouseEvent('pointerdown', { clientX: 20, clientY: 20, bubbles: true }));
     statsDialog.dispatchEvent(new MouseEvent('pointerup', { clientX: 20, clientY: 20, bubbles: true }));
     expect(onCloseStats).toHaveBeenCalledTimes(1);
@@ -151,13 +160,30 @@ describe('Ticket #18: native <dialog>, keyboard-accessible cards, focus and labe
 
     const buttons = screen.getAllByRole('button');
     expect(buttons).toHaveLength(2);
-    expect(screen.getByRole('button', { name: 'Jugar 1 de espada' })).toHaveAttribute('type', 'button');
-    expect(screen.getByRole('button', { name: 'Jugar 4 de copa' })).toHaveAttribute('type', 'button');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Jugar 1 de espada' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Jugar 4 de copa' }));
+    const machoBtn = screen.getByRole('button', { name: 'Jugar 1 de espada' });
+    const cuatroBtn = screen.getByRole('button', { name: 'Jugar 4 de copa' });
+    expect(machoBtn).toHaveAttribute('type', 'button');
+    expect(cuatroBtn).toHaveAttribute('type', 'button');
+    machoBtn.focus();
+    expect(machoBtn).toHaveFocus();
+    fireEvent.click(machoBtn);
+    fireEvent.click(cuatroBtn);
     expect(onPlayMacho).toHaveBeenCalledTimes(1);
     expect(onPlayCuatro).toHaveBeenCalledTimes(1);
+  });
+
+  it('App invite modal renders native <dialog> with closerequest and labeled nickname input', () => {
+    window.history.replaceState({}, '', '/?room=ABC123');
+    try {
+      const { container } = render(<App />);
+      const dialog = container.querySelector('dialog');
+      expect(dialog).not.toBeNull();
+      expect(dialog).toHaveAttribute('open');
+      expect(dialog).toHaveAttribute('closedby', 'closerequest');
+      expect(screen.getByLabelText(/tu apodo para la mesa/i)).toBeInTheDocument();
+    } finally {
+      window.history.replaceState({}, '', '/');
+    }
   });
 
   it('removes all bare focus:outline-none usages from client/src', () => {

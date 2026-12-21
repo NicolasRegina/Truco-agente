@@ -175,6 +175,13 @@ export const App: React.FC = () => {
     setOnlineRoomId(undefined);
   };
 
+  const handleRejectInvite = useCallback(() => {
+    setInvitedRoomId(null);
+    if (typeof window !== 'undefined' && window.history.replaceState) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+  }, []);
+
   if (screen === 'lobby') {
     return (
       <div className="w-full h-full min-h-[100dvh] flex flex-col flex-1 overflow-hidden bg-[#0a0503]">
@@ -188,15 +195,7 @@ export const App: React.FC = () => {
           onDismissNotice={() => setLobbyNotice(null)}
         />
 
-        {invitedRoomId && (() => {
-          const handleRejectInvite = () => {
-            setInvitedRoomId(null);
-            if (typeof window !== 'undefined' && window.history.replaceState) {
-              window.history.replaceState({}, document.title, window.location.pathname);
-            }
-          };
-
-          return (
+        {invitedRoomId && (
             <ModalDialog
               onClose={handleRejectInvite}
               labelledBy="invite-modal-title"
@@ -237,7 +236,7 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      const effective = inviteName.trim() || 'Jugador 2';
+                      const effective = inviteName.trim() || 'Invitado';
                       if (typeof localStorage !== 'undefined') {
                         localStorage.setItem('truco_saved_player_name', effective);
                       }
@@ -261,8 +260,7 @@ export const App: React.FC = () => {
                 </div>
               </div>
             </ModalDialog>
-          );
-        })()}
+        )}
       </div>
     );
   }

@@ -102,13 +102,23 @@ export const CardView: React.FC<CardViewProps> = ({
   const playableFocusClasses =
     'cursor-pointer hover:-translate-y-3 hover:shadow-card-hover active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300';
 
+  const renderCardSurface = (surfaceClass: string, content: React.ReactNode) =>
+    isPlayable ? (
+      <button type="button" onClick={onClick} aria-label={`Jugar ${cardLabel}`} className={surfaceClass}>
+        {content}
+      </button>
+    ) : (
+      <div className={surfaceClass}>{content}</div>
+    );
+
   // Check if this card has an image in the theme folder: /themes/<themeId>/cards/<suit>_<val>.jpg
   const cardKey = `${card.suit}_${card.value}`;
   const hasThemedImage = THEME_CARD_IMAGES[themeId]?.includes(cardKey);
 
   if (hasThemedImage) {
     const imagePath = `/themes/${themeId}/cards/${cardKey}.jpg`;
-    const sharedClass = `
+    return renderCardSurface(
+      `
           ${sizeClasses}
           p-0 rounded-lg sm:rounded-xl overflow-hidden border-2 transform-gpu
           ${isTopTrump ? 'border-amber-400 ring-2 ring-amber-400/80 shadow-2xl' : 'border-stone-800 shadow-card'}
@@ -116,8 +126,7 @@ export const CardView: React.FC<CardViewProps> = ({
           ${selected ? '-translate-y-4 ring-4 ring-amber-400' : ''}
           relative select-none transition-transform duration-200 bg-[#f5ede0]
           ${className}
-        `;
-    const imgContent = (
+        `,
       <img
         src={imagePath}
         alt={cardLabel}
@@ -129,26 +138,12 @@ export const CardView: React.FC<CardViewProps> = ({
         className="w-full h-full object-cover card-img-crisp pointer-events-none select-none"
       />
     );
-
-    if (isPlayable) {
-      return (
-        <button
-          type="button"
-          onClick={onClick}
-          aria-label={`Jugar ${cardLabel}`}
-          className={sharedClass}
-        >
-          {imgContent}
-        </button>
-      );
-    }
-
-    return <div className={sharedClass}>{imgContent}</div>;
   }
 
   // Fallback for Gaucho theme if specific card image is not yet generated (e.g. 3, 4, 5, 6)
   if (themeId === 'gaucho') {
-    const sharedClass = `
+    return renderCardSurface(
+      `
           ${sizeClasses}
           p-0 border-0 bg-transparent text-left block
           ${isTopTrump ? (isMacho ? 'card-macho ring-2 ring-sky-400' : isHembra ? 'card-hembra ring-2 ring-emerald-400' : 'card-siete-oro ring-2 ring-amber-400') : ''}
@@ -156,28 +151,15 @@ export const CardView: React.FC<CardViewProps> = ({
           ${selected ? '-translate-y-4 ring-4 ring-amber-400' : ''}
           transition-transform duration-200
           ${className}
-        `;
-    const content = <SpanishCardRenderer card={card} size={size} />;
-
-    if (isPlayable) {
-      return (
-        <button
-          type="button"
-          onClick={onClick}
-          aria-label={`Jugar ${cardLabel}`}
-          className={sharedClass}
-        >
-          {content}
-        </button>
-      );
-    }
-
-    return <div className={sharedClass}>{content}</div>;
+        `,
+      <SpanishCardRenderer card={card} size={size} />
+    );
   }
 
   // For other themes (Scaloneta, Pixel, Noxus), render their custom vector theme engine
   const suitDef = currentTheme.suits[card.suit];
-  const fallbackClass = `
+  return renderCardSurface(
+    `
         ${sizeClasses}
         bg-gradient-to-b ${currentTheme.colors.cardBg}
         ${currentTheme.colors.cardText}
@@ -187,8 +169,7 @@ export const CardView: React.FC<CardViewProps> = ({
         ${selected ? '-translate-y-4 ring-4 ring-amber-400' : ''}
         flex flex-col justify-between p-1.5 sm:p-2 relative select-none transition-transform duration-200 text-left
         ${className}
-      `;
-  const fallbackContent = (
+      `,
     <>
       {/* Corner indexing (Top Left) */}
       <div className="flex items-center justify-between leading-none z-10 w-full">
@@ -212,21 +193,6 @@ export const CardView: React.FC<CardViewProps> = ({
       </div>
     </>
   );
-
-  if (isPlayable) {
-    return (
-      <button
-        type="button"
-        onClick={onClick}
-        aria-label={`Jugar ${cardLabel}`}
-        className={fallbackClass}
-      >
-        {fallbackContent}
-      </button>
-    );
-  }
-
-  return <div className={fallbackClass}>{fallbackContent}</div>;
 };
 
 // Composition rendering for other themes

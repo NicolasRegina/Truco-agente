@@ -523,10 +523,10 @@ export const Lobby: React.FC<LobbyProps> = ({
               onBlur={handlePlayerNameBlur}
               placeholder="Ingresá tu apodo"
               maxLength={15}
-              className={`w-full bg-black/60 border rounded-xl px-3.5 py-2 text-amber-100 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 focus:ring-2 shadow-inner transition-colors ${
+              className={`w-full bg-black/60 border rounded-xl px-3.5 py-2 text-amber-100 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 shadow-inner transition-colors ${
                 nameError
-                  ? 'border-red-500/90 focus:ring-red-500/80 bg-red-950/20'
-                  : 'border-amber-700/60 focus:ring-amber-400 focus:border-transparent placeholder:text-stone-500'
+                  ? 'border-red-500/90 focus-visible:outline-red-400 bg-red-950/20'
+                  : 'border-amber-700/60 focus-visible:outline-amber-300 placeholder:text-stone-500'
               }`}
             />
             <div className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-500 text-[10px] font-mono select-none">
@@ -557,8 +557,8 @@ export const Lobby: React.FC<LobbyProps> = ({
               }}
               placeholder="EJ: ABC123"
               maxLength={6}
-              className={`w-full bg-black/70 border-2 rounded-xl px-3.5 py-2 text-amber-200 text-center font-mono text-base sm:text-lg tracking-widest font-black focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 focus:ring-2 placeholder:text-stone-600 shadow-inner ${
-                roomCodeError ? 'border-red-500 focus:ring-red-400' : 'border-amber-500/70 focus:ring-amber-400'
+              className={`w-full bg-black/70 border-2 rounded-xl px-3.5 py-2 text-amber-200 text-center font-mono text-base sm:text-lg tracking-widest font-black focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 placeholder:text-stone-600 shadow-inner ${
+                roomCodeError ? 'border-red-500 focus-visible:outline-red-400' : 'border-amber-500/70 focus-visible:outline-amber-300'
               }`}
             />
             {roomCodeError && (
