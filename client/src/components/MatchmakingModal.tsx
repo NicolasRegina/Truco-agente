@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { MatchConfig } from '@truco/core';
 import { Loader2, X } from 'lucide-react';
 import { ModalDialog } from './ModalDialog';
